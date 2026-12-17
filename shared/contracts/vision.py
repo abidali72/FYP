@@ -156,6 +156,10 @@ class VisionResult(ModuleResultBase):
     exif: EXIFForensics | None = None
     manipulation: ManipulationPrediction | None = None
     deepfake: DeepfakePrediction | None = None
+    flagged_frames: list[FlaggedVideoFrame] = Field(
+        default_factory=list,
+        max_length=MAX_VIDEO_KEYFRAMES,
+    )
 
     @model_validator(mode="after")
     def _validate_vision_result(self) -> "VisionResult":
@@ -165,9 +169,9 @@ class VisionResult(ModuleResultBase):
                     f"visual_risk_score is required when status is '{self.status.value}'"
                 )
         elif self.status in NON_PREDICTIVE_MODULE_STATUSES:
-            if self.visual_risk_score is not None:
+            if self.visual_risk_score is not None or self.flagged_frames:
                 raise ValueError(
-                    "visual_risk_score must be None when VisionResult status is "
-                    f"'{self.status.value}'"
+                    "visual_risk_score and flagged_frames must be empty/None "
+                    f"when VisionResult status is '{self.status.value}'"
                 )
         return self

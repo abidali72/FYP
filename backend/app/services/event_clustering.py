@@ -76,6 +76,37 @@ _NON_GPE_EVENT_CAP_WORDS: frozenset[str] = frozenset(
     {
         *_MONTHS,
         *(m[:3] for m in _MONTHS if m != "may"),
+        "congress",
+        "parliament",
+        "senate",
+        "assembly",
+        "mayor",
+        "governor",
+        "senator",
+        "blast",
+        "blasts",
+        "explosion",
+        "explosions",
+        "fire",
+        "wildfire",
+        "earthquake",
+        "floodwaters",
+        "demonstrators",
+        "militants",
+        "investigators",
+        "protestors",
+        "strikes",
+        "strike",
+        "airstrikes",
+        "clashes",
+        "shooting",
+        "gunmen",
+        "suspects",
+        "sources",
+        "witnesses",
+        "reports",
+        "update",
+        "breaking",
         "monday",
         "tuesday",
         "wednesday",
@@ -108,12 +139,146 @@ _NON_GPE_EVENT_CAP_WORDS: frozenset[str] = frozenset(
         "twelve",
         "forty",
         "passengers",
+        "govt",
+        "government",
+        "cabinet",
+        "federal",
+        "provincial",
+        "ministry",
+        "minister",
+        "division",
+        "department",
+        "finance",
+        "petrol",
+        "diesel",
+        "news",
+        "report",
+        "reported",
+        "confirmed",
+        "authorities",
+        "agency",
+        "committee",
+        "board",
+        "directors",
+        "dawn",
+        "geo",
+        "ary",
+        "tribune",
+        "express",
+        "dunya",
+        "samaa",
+        "aaj",
+        "bol",
+        "nation",
+        "business",
+        "recorder",
+        "brecorder",
+        "propakistani",
+        "urdupoint",
+        "minutemirror",
+        "pakistantoday",
+        "reuters",
+        "bbc",
+        "cnn",
+        "jazeera",
+        "analysts",
+        "commuters",
+        "court",
+        "doctors",
+        "economists",
+        "engineers",
+        "farmers",
+        "inspectors",
+        "judges",
+        "lawmakers",
+        "leaders",
+        "markets",
+        "president",
+        "premier",
+        "prime",
+        "residents",
+        "senators",
+        "spokesperson",
+        "students",
+        "traders",
+        "voters",
+        "workers",
+        "bank",
+        "state",
+        "supreme",
+        "high",
+        "national",
+        "international",
     }
+)
+_WIRE_DATELINE_RE = re.compile(r"(?:^|\.\s+)[A-Z]{3,20}(?:\s+[A-Z]{2,15})?:\s+")
+_CHANNEL_NUMBER_RE = re.compile(
+    r"\b(?:(?:24|42|92|7|5|1)\s+news(?:\s+hd|\s+digital|\s+tv)?|city\s*42|channel\s+\d+|tv\s+\d+)\b",
+    re.IGNORECASE,
+)
+_CLOCK_TIME_RE = re.compile(
+    r"\b(?:\d{1,2}:\d{2}(?:\s*(?:a\.?m\.?|p\.?m\.?|pkt|gmt|utc))?|\d{1,2}\s*(?:a\.?m\.?|p\.?m\.?))\b",
+    re.IGNORECASE,
+)
+_EVENT_PHRASE_SYNONYMS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bstate\s+bank\s+of\s+pakistan\b", re.IGNORECASE), "sbp"),
+    (re.compile(r"\binternational\s+monetary\s+fund\b", re.IGNORECASE), "imf"),
+    (re.compile(r"\beuropean\s+central\s+bank\b", re.IGNORECASE), "ecb"),
+    (re.compile(r"\bworld\s+health\s+organization\b", re.IGNORECASE), "who"),
+    (re.compile(r"\bunited\s+nations\b", re.IGNORECASE), "un"),
+    (re.compile(r"\bunited\s+states(?:\s+of\s+america)?\b", re.IGNORECASE), "usa"),
+    (re.compile(r"\bunited\s+kingdom\b", re.IGNORECASE), "uk"),
+    (re.compile(r"\bkhyber\s+pakhtunkhwa\b", re.IGNORECASE), "kpk"),
+)
+_ENTITY_CANONICAL_MAP: dict[str, str] = {
+    "sbp": "sbp",
+    "imf": "imf",
+    "ecb": "ecb",
+    "who": "who",
+    "un": "un",
+    "us": "usa",
+    "usa": "usa",
+    "uk": "uk",
+    "kp": "kpk",
+    "kpk": "kpk",
+}
+
+
+_BROAD_REGION_OR_COUNTRY_ENTITIES: frozenset[str] = frozenset(
+    {
+        "pakistan",
+        "india",
+        "usa",
+        "uk",
+        "china",
+        "russia",
+        "ukraine",
+        "iran",
+        "israel",
+        "palestine",
+        "afghanistan",
+        "europe",
+        "asia",
+        "africa",
+        "middle",
+        "east",
+        "america",
+        "britain",
+        "england",
+        "un",
+    }
+)
+_IDENTIFIER_NUMBER_RE = re.compile(
+    r"\b(?:highway|motorway|route|road|sector|phase|stage|tier|article|section|clause|ward|block)\s*[-]?\s*\d+\b",
+    re.IGNORECASE,
 )
 
 
 def _strip_dates_for_quantities(text: str) -> str:
-    cleaned = _DATES.sub(" ", text)
+    cleaned = _CHANNEL_NUMBER_RE.sub(" ", text)
+    cleaned = _CLOCK_TIME_RE.sub(" ", cleaned)
+    cleaned = _IDENTIFIER_NUMBER_RE.sub(" ", cleaned)
+    cleaned = _DATES.sub(" ", cleaned)
     cleaned = _MONTH_YEAR.sub(" ", cleaned)
     cleaned = _MONTH_DAY.sub(" ", cleaned)
     return _YEAR.sub(" ", cleaned)
@@ -158,15 +323,38 @@ def _extract_event_quantities(text: str) -> set[float]:
 
 def _extract_event_proper_entities(text: str) -> set[str]:
     """Extract distinctive proper location/org tokens for incompatible-incident detection."""
-    scrubbed = _DATES.sub(" ", text)
+    scrubbed = _WIRE_DATELINE_RE.sub(" ", text)
+    scrubbed = _DATES.sub(" ", scrubbed)
     scrubbed = _MONTH_YEAR.sub(" ", scrubbed)
     scrubbed = _MONTH_DAY.sub(" ", scrubbed)
     entities: set[str] = set()
+    for pattern, canon in _EVENT_PHRASE_SYNONYMS:
+        if pattern.search(scrubbed):
+            entities.add(canon)
+    mid_sentence_caps = {
+        re.sub(r"['’]s$", "", match.group(1)).lower()
+        for match in re.finditer(r"\b([A-Z][A-Za-z'’-]{1,28})\b", scrubbed)
+        if match.start() > 0 and not re.search(r"[.!?]\s*$", scrubbed[: match.start()])
+    }
+    lowercase_words = {word.lower() for word in re.findall(r"\b([a-z][a-z'’-]{1,28})\b", scrubbed)}
     for match in re.finditer(r"\b([A-Z][A-Za-z'’-]{1,28})\b", scrubbed):
-        tok = re.sub(r"['’]s$", "", match.group(1)).lower()
-        if tok in _NON_GPE_EVENT_CAP_WORDS or len(tok) < 3:
+        raw = match.group(1)
+        tok = re.sub(r"['’]s$", "", raw).lower()
+        canonical = _ENTITY_CANONICAL_MAP.get(tok, tok)
+        if canonical in _ENTITY_CANONICAL_MAP.values():
+            entities.add(canonical)
             continue
-        entities.add(tok)
+        if canonical in _NON_GPE_EVENT_CAP_WORDS or len(canonical) < 3:
+            continue
+        is_initial = match.start() == 0 or bool(re.search(r"[.!?]\s*$", scrubbed[: match.start()]))
+        if (
+            is_initial
+            and not raw.isupper()
+            and canonical not in mid_sentence_caps
+            and tok in lowercase_words
+        ):
+            continue
+        entities.add(canonical)
     return entities
 
 
@@ -196,13 +384,27 @@ def _extract_event_uppercase_acronyms(text: str) -> set[str]:
 def _entities_shared(
     left_text: str, right_text: str, left_ents: set[str], right_ents: set[str]
 ) -> bool:
+    left_specific = left_ents - _BROAD_REGION_OR_COUNTRY_ENTITIES
+    right_specific = right_ents - _BROAD_REGION_OR_COUNTRY_ENTITIES
+    left_upper = _extract_event_uppercase_acronyms(left_text) - _BROAD_REGION_OR_COUNTRY_ENTITIES
+    right_upper = _extract_event_uppercase_acronyms(right_text) - _BROAD_REGION_OR_COUNTRY_ENTITIES
+
+    if left_specific and right_specific:
+        if left_specific & right_specific:
+            return True
+        if left_upper & _extract_event_phrase_initialisms(right_text):
+            return True
+        if right_upper & _extract_event_phrase_initialisms(left_text):
+            return True
+        return False
+
     if left_ents & right_ents:
         return True
-    left_upper = _extract_event_uppercase_acronyms(left_text)
-    right_upper = _extract_event_uppercase_acronyms(right_text)
-    if left_upper & _extract_event_phrase_initialisms(right_text):
+    all_left_upper = _extract_event_uppercase_acronyms(left_text)
+    all_right_upper = _extract_event_uppercase_acronyms(right_text)
+    if all_left_upper & _extract_event_phrase_initialisms(right_text):
         return True
-    if right_upper & _extract_event_phrase_initialisms(left_text):
+    if all_right_upper & _extract_event_phrase_initialisms(left_text):
         return True
     return False
 
@@ -272,15 +474,19 @@ def different_event_date(claim: str, passage: str) -> bool:
     """Compare dates stated in the text, never the article's publication timestamp."""
     claim_years = set(_YEAR.findall(claim))
     passage_years = set(_YEAR.findall(passage))
-    if len(claim_years) == len(passage_years) == 1 and claim_years != passage_years:
+    if claim_years and passage_years and not (claim_years & passage_years):
         return True
     claim_dates = _event_dates(claim)
     passage_dates = _event_dates(passage)
-    if len(claim_dates) == len(passage_dates) == 1 and claim_dates != passage_dates:
+    if claim_dates and passage_dates and not (claim_dates & passage_dates):
         return True
     claim_ym = _event_year_months(claim)
     passage_ym = _event_year_months(passage)
-    return len(claim_ym) == len(passage_ym) == 1 and claim_ym != passage_ym
+    if claim_ym and passage_ym and not (claim_ym & passage_ym):
+        return True
+    claim_md = _event_month_days(claim)
+    passage_md = _event_month_days(passage)
+    return bool(claim_md and passage_md and not (claim_md & passage_md))
 
 
 def extract_primary_event_date(text: str) -> str | None:
@@ -319,15 +525,10 @@ def _center_embeddings(claims: np.ndarray, passages: np.ndarray) -> tuple[np.nda
     return combined[: len(claims)], combined[len(claims) :]
 
 
-def _pair_distance(
-    semantic_distance: float,
-    left_terms: set[str],
-    right_terms: set[str],
-    left_text: str,
-    right_text: str,
-) -> float:
+def has_conflicting_event_details(left_text: str, right_text: str) -> bool:
+    """Return True when dates, quantities, or core proper entities indicate distinct events."""
     if different_event_date(left_text, right_text):
-        return 2.0
+        return True
 
     # Conflicting non-year event quantities (e.g. "12 died" vs "41 died") indicate distinct events.
     left_q = _extract_event_quantities(left_text)
@@ -337,14 +538,31 @@ def _pair_distance(
             abs(a - b) / max(1e-6, max(abs(a), abs(b))) for a in left_q for b in right_q
         )
         if min_rel_diff > 0.25:
-            return 2.0
+            return True
 
     # Mutually exclusive proper entities/cities indicate distinct local incidents.
     left_ents = _extract_event_proper_entities(left_text)
     right_ents = _extract_event_proper_entities(right_text)
-    ents_overlap = _entities_shared(left_text, right_text, left_ents, right_ents)
-    if left_ents and right_ents and not ents_overlap:
+    return bool(
+        left_ents
+        and right_ents
+        and not _entities_shared(left_text, right_text, left_ents, right_ents)
+    )
+
+
+def _pair_distance(
+    semantic_distance: float,
+    left_terms: set[str],
+    right_terms: set[str],
+    left_text: str,
+    right_text: str,
+) -> float:
+    if has_conflicting_event_details(left_text, right_text):
         return 2.0
+
+    left_ents = _extract_event_proper_entities(left_text)
+    right_ents = _extract_event_proper_entities(right_text)
+    ents_overlap = _entities_shared(left_text, right_text, left_ents, right_ents)
 
     shared = len(left_terms & right_terms)
     min_len = min(len(left_terms), len(right_terms))

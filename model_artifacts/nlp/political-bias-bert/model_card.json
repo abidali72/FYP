@@ -1,0 +1,32 @@
+{
+  "model_id": "political-bias-bert",
+  "version": "1.0.0",
+  "task": "media_bias",
+  "base_model": "bucketresearch/politicalBiasBERT",
+  "labels": [
+    "left",
+    "center",
+    "right"
+  ],
+  "label_polarity": null,
+  "label_slant": {
+    "left": "left",
+    "center": "center",
+    "right": "right"
+  },
+  "biased_label": null,
+  "max_length": 512,
+  "temperature": 1.0,
+  "calibrated": false,
+  "is_baseline": true,
+  "training_datasets": [
+    "upstream_author_corpus_unspecified"
+  ],
+  "dataset_label_scheme": null,
+  "license": "MIT (per Hugging Face model card)",
+  "source_url": "https://huggingface.co/bucketresearch/politicalBiasBERT",
+  "source_revision": "5e5aa509b3f0fe76a6cf102f56490bd82ca04e2f",
+  "preprocessing_version": "1.0.0",
+  "created_at": "2026-12-13T13:50:12.583395Z",
+  "metrics_files": []
+}

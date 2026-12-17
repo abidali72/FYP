@@ -21,7 +21,13 @@ from ai.vision.tests.conftest import (
     make_synthetic_image,
     make_synthetic_mp4,
 )
-from shared.contracts.enums import ErrorCode, InputType, ModelRuntime, ModuleStatus, RiskTier
+from shared.contracts.enums import (
+    ErrorCode,
+    InputType,
+    ModelRuntime,
+    ModuleStatus,
+    RiskTier,
+)
 from shared.contracts.vision import VisionResult
 from shared.interfaces.vision_service import SampledFrame
 

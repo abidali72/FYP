@@ -1,4 +1,12 @@
-import { FileText, X } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowRight,
+  Clipboard,
+  ChevronDown,
+  SlidersHorizontal,
+  Sparkles,
+  X,
+} from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Button, ErrorAlert, LoadingState } from "../../components/ui";
 import { useAnalysisSession } from "../../hooks";
@@ -12,16 +20,14 @@ import {
   MIN_CLAIM_CHARS,
   MIN_CLAIM_WORDS,
   countAlphabeticTokens,
+  isQuestionText,
   isRequestCanceled,
   needsClaimVerification,
   normalizeApiError,
   validateTextSubmission,
   type NormalizedApiError,
 } from "../../utils";
-import {
-  AnalysisComposer,
-  AnalysisOptions,
-} from "../analysis/AnalysisComposer";
+import { AnalysisComposer } from "../analysis/AnalysisComposer";
 import { InlineAnalysisReport } from "../analysis/InlineAnalysisReport";
 import { ClaimVerificationReport } from "./ClaimVerificationReport";
 
@@ -49,12 +55,28 @@ export function TextAnalysisFeature() {
   const { recordAnalysis } = useAnalysisSession();
   const [text, setText] = useState("");
   const [sourceContext, setSourceContext] = useState("");
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const contextRef = useRef<HTMLInputElement>(null);
+  const reportRef = useRef<HTMLDivElement>(null);
+  const [pasteHint, setPasteHint] = useState("");
+  const [showOptions, setShowOptions] = useState(false);
   const [skipCache, setSkipCache] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [apiError, setApiError] = useState<NormalizedApiError | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<TextResult | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    if (showOptions) contextRef.current?.focus();
+  }, [showOptions]);
+
+  useEffect(() => {
+    const report = reportRef.current;
+    if (result && report && !report.closest("[hidden]")) {
+      report.scrollIntoView?.({ block: "start" });
+    }
+  }, [result, submitting]);
 
   useEffect(() => {
     return () => {
@@ -65,13 +87,48 @@ export function TextAnalysisFeature() {
   const trimmedText = text.trim();
   const trimmedLength = trimmedText.length;
   const wordCount = countAlphabeticTokens(trimmedText);
-  const shortClaim = needsClaimVerification(trimmedLength, wordCount);
+  const isQuestion = trimmedLength > 0 && isQuestionText(trimmedText);
+  const shortClaim = needsClaimVerification(
+    trimmedLength,
+    wordCount,
+    trimmedText,
+  );
   const maxLength =
     shortClaim && trimmedLength > 0 ? MAX_CLAIM_CHARS : MAX_TEXT_CHARS;
   const isOverLimit = trimmedLength > maxLength;
   const isBelowMinimum =
-    trimmedLength > 0 &&
+    text.length > 0 &&
     (trimmedLength < MIN_CLAIM_CHARS || wordCount < MIN_CLAIM_WORDS);
+
+  function updateText(value: string) {
+    setText(value);
+    setValidationError(null);
+    setApiError(null);
+    setPasteHint("");
+    setResult(null);
+  }
+
+  async function pasteText() {
+    try {
+      const pasted = await navigator.clipboard.readText();
+      if (
+        !inputRef.current ||
+        inputRef.current.value ||
+        inputRef.current.disabled
+      )
+        return;
+      if (pasted.trim()) updateText(pasted);
+      else
+        setPasteHint(
+          "Your clipboard has no text. Copy a claim or article first.",
+        );
+    } catch {
+      setPasteHint(
+        "Paste directly into the text field using your keyboard or device menu.",
+      );
+    }
+    inputRef.current?.focus();
+  }
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
@@ -130,57 +187,103 @@ export function TextAnalysisFeature() {
   };
 
   const handleClear = () => {
-    setText("");
+    updateText("");
     setSourceContext("");
-    setValidationError(null);
-    setApiError(null);
-    setResult(null);
+    inputRef.current?.focus();
   };
 
   return (
     <div className="space-y-6">
       <AnalysisComposer onSubmit={(event) => void handleSubmit(event)}>
-        <div className="space-y-1.5">
-          <label
-            htmlFor="text-analysis-input"
-            className="block text-xs font-medium text-ink-secondary"
-          >
+        <div className="aw-editor">
+          <label className="sr-only" htmlFor="text-analysis-input">
             Claim or article text
           </label>
           <textarea
             id="text-analysis-input"
-            aria-label="Claim or article text"
+            ref={inputRef}
+            aria-describedby="text-counts"
             value={text}
-            onChange={(e) => {
-              setText(e.target.value);
-              if (validationError) {
-                setValidationError(null);
+            onChange={(e) => updateText(e.target.value)}
+            onKeyDown={(e) => {
+              if (
+                e.key === "Enter" &&
+                (e.ctrlKey || e.metaKey) &&
+                !e.nativeEvent.isComposing
+              ) {
+                e.preventDefault();
+                e.currentTarget.form?.requestSubmit();
               }
             }}
             rows={5}
             disabled={submitting}
-            placeholder="Paste a claim or article excerpt"
-            className="w-full rounded-lg border border-border-subtle bg-canvas p-3.5 text-sm leading-relaxed text-ink placeholder:text-ink-muted focus:border-accent focus:outline-none disabled:opacity-60"
+            placeholder="Ask a question, or paste a claim, headline, or article here…"
           />
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span
-              className={
-                isOverLimit || isBelowMinimum
-                  ? "font-mono tabular-nums text-amber-600 dark:text-amber-400"
-                  : "font-mono tabular-nums text-ink-muted"
-              }
+          {!text && (
+            <button
+              type="button"
+              className="aw-paste"
+              onClick={() => void pasteText()}
             >
-              {trimmedLength.toLocaleString()} / {maxLength.toLocaleString()}{" "}
-              characters · min {MIN_CLAIM_CHARS}
-            </span>
-            <span className="font-mono tabular-nums text-ink-muted">
-              {wordCount} {wordCount === 1 ? "word" : "words"} · min{" "}
-              {MIN_CLAIM_WORDS}
-            </span>
+              <Clipboard size={16} aria-hidden="true" /> Paste
+            </button>
+          )}
+          {pasteHint && (
+            <p role="status" className="aw-hint">
+              {pasteHint}
+            </p>
+          )}
+          <div className="aw-meta">
+            {!text ? (
+              <button
+                type="button"
+                className="aw-example"
+                onClick={() => {
+                  updateText("Islamabad is the capital of Pakistan.");
+                  inputRef.current?.focus();
+                }}
+              >
+                <Sparkles size={16} aria-hidden="true" />
+                Try an example
+              </button>
+            ) : result ? (
+              <button
+                type="button"
+                className="aw-example"
+                onClick={() => reportRef.current?.focus()}
+              >
+                View results <ArrowDown size={16} aria-hidden="true" />
+              </button>
+            ) : (
+              <span className="aw-hint" role="status">
+                {isOverLimit
+                  ? "Text exceeds the character limit"
+                  : isBelowMinimum
+                    ? `Minimum ${MIN_CLAIM_CHARS} characters and ${MIN_CLAIM_WORDS} words`
+                    : isQuestion
+                      ? "Question & evidence answer"
+                      : shortClaim
+                        ? "Claim verification"
+                        : "Full text analysis"}
+              </span>
+            )}
+            <div id="text-counts" className="aw-counts">
+              <span>
+                {wordCount} {wordCount === 1 ? "word" : "words"}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span
+                className={
+                  isOverLimit ? "text-amber-700 dark:text-amber-400" : ""
+                }
+              >
+                {trimmedLength.toLocaleString()} / {maxLength.toLocaleString()}{" "}
+                characters
+              </span>
+            </div>
           </div>
         </div>
-
-        <AnalysisOptions>
+        <div id="text-options" hidden={!showOptions} className="aw-settings">
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-1.5">
               <label
@@ -191,6 +294,7 @@ export function TextAnalysisFeature() {
               </label>
               <input
                 id="text-source-context"
+                ref={contextRef}
                 type="text"
                 maxLength={
                   shortClaim && trimmedLength > 0
@@ -218,7 +322,7 @@ export function TextAnalysisFeature() {
               </label>
             </div>
           </div>
-        </AnalysisOptions>
+        </div>
 
         {validationError && (
           <ErrorAlert title="Check input" message={validationError} />
@@ -239,7 +343,17 @@ export function TextAnalysisFeature() {
           />
         )}
 
-        <div className="flex flex-wrap items-center justify-end gap-2.5 border-t border-border-subtle pt-4">
+        <div className="aw-actions">
+          <button
+            type="button"
+            className="aw-options"
+            aria-controls="text-options"
+            aria-expanded={showOptions}
+            onClick={() => setShowOptions(!showOptions)}
+          >
+            <SlidersHorizontal size={17} aria-hidden="true" /> Options
+            <ChevronDown size={15} aria-hidden="true" />
+          </button>
           {submitting ? (
             <Button
               type="button"
@@ -263,7 +377,8 @@ export function TextAnalysisFeature() {
             type="submit"
             variant="primary"
             isLoading={submitting}
-            leftIcon={<FileText className="h-4 w-4" aria-hidden="true" />}
+            title="Analyze text (Ctrl or Command + Enter)"
+            rightIcon={<ArrowRight size={18} aria-hidden="true" />}
           >
             Analyze text
           </Button>
@@ -273,15 +388,18 @@ export function TextAnalysisFeature() {
       {submitting && (
         <LoadingState
           title={shortClaim ? "Checking cited evidence" : "Analyzing text"}
-          description="This usually takes a few seconds."
+          description="Live source checks can take a few minutes. Keep this page open while the report is prepared."
         />
       )}
 
-      {!submitting && result?.kind === "claim" && (
-        <ClaimVerificationReport result={result.response} />
-      )}
-      {!submitting && result?.kind === "analysis" && (
-        <InlineAnalysisReport response={result.response} />
+      {!submitting && result && (
+        <div className="aw-report" ref={reportRef} tabIndex={-1}>
+          {result.kind === "claim" ? (
+            <ClaimVerificationReport result={result.response} />
+          ) : (
+            <InlineAnalysisReport response={result.response} />
+          )}
+        </div>
       )}
     </div>
   );

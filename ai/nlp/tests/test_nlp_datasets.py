@@ -172,3 +172,24 @@ def test_prepare_v2_dataset_cleans_datelines_and_builds_leak_free_splits(tmp_pat
     )
     assert (built_dir / "train.tsv").is_file()
     assert (built_dir / "dataset_audit.json").is_file()
+
+
+def test_ensure_liar_raw_falls_back_to_mirror_on_403(tmp_path: Path, monkeypatch) -> None:
+    """When UCSB returns 403 Forbidden, ensure_liar_raw downloads TSVs from mirror."""
+    import httpx
+
+    from ai.nlp.training import prepare_v2_dataset as mod
+
+    def _fake_get(url: str, **_kwargs):
+        req = httpx.Request("GET", url)
+        if "cs.ucsb.edu" in url:
+            return httpx.Response(403, request=req)
+        if url.endswith("README"):
+            return httpx.Response(404, request=req)
+        split = url.rsplit("/", 1)[-1].split(".")[0]
+        return httpx.Response(200, request=req, text=_liar_row(split, "true", f"Row {split}"))
+
+    monkeypatch.setattr(httpx, "get", _fake_get)
+    liar_dir = mod.ensure_liar_raw(tmp_path / "liar_mirror")
+    for split in ("train.tsv", "valid.tsv", "test.tsv"):
+        assert (liar_dir / split).is_file()

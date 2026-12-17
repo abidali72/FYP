@@ -1,0 +1,7 @@
+# History artwork
+
+The built-in imagegen tool generated the transparent clock and newspaper collage. The optimized site asset is `frontend/src/assets/history-clock.webp`.
+
+## Generation prompt
+
+A single standalone transparent PNG editorial cutout collage for a premium journalism website's analysis archive. Wide horizontal 1.8:1 silhouette, all edges visible and fully inside frame. A large iconic vintage round analog office clock with a thick black metal bezel, opaque white clockface, simple long black tick marks without numerals and two bold black hands at 10:10. The clock leans against a small stack of folded white newspapers with intricate black printed columns. Behind it on the left is a fanned stack of two old file folders with small protruding tabs. A couple of ripped strips of black-and-white newsprint trail out on both sides at opposing angles for a wide dynamic asymmetrical collage. One perfectly round electric cobalt BLUE graphic disk (#224aff) behind the clock and newspaper stack, with a restrained small pattern of BLUE halftone dots upper right. Clock is the clear central focal point, nearly full height. Objects in photographic grayscale cut paper printed with high contrast black halftone ink on opaque pure white paper. Beautiful detailed tactile newsprint, Swiss editorial magazine design, very legible at small size. Only electric royal blue, black, grayscale, WHITE. No beige, no brown, no hands or people, no readable words, no text, no numbers, no labels, no logos, no shadows, no floor. All areas outside the silhouette are transparent.

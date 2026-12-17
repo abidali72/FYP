@@ -5,6 +5,7 @@ from pathlib import Path
 
 from ai.vision.config import VisionConfig
 from ai.vision.models.model_card import VisionModelCard
+from ai.vision.preprocessing.forensics import has_ai_generation_metadata
 from ai.vision.video.aggregator import build_flagged_frames, pool_frame_scores
 from shared.contracts.base import LOW_CONFIDENCE_THRESHOLD
 from shared.contracts.common import ModelMetadata
@@ -13,6 +14,7 @@ from shared.contracts.vision import (
     DeepfakePrediction,
     ELAArtifact,
     EXIFForensics,
+    FlaggedVideoFrame,
     ManipulationPrediction,
     VisionResult,
 )
@@ -222,6 +224,8 @@ def aggregate_vision_result(
     warnings: list[str],
     processing_ms: int,
     unavailable_roles: list[str],
+    max_face_area_ratio: float | None = None,
+    flagged_frames: Sequence[FlaggedVideoFrame] = (),
 ) -> VisionResult:
     """Combine active manipulation/deepfake predictions without penalizing missing models."""
     active: list[tuple[float, float, float]] = []
@@ -231,7 +235,11 @@ def aggregate_vision_result(
         and manipulation.confidence is not None
     ):
         active.append(
-            (config.manipulation_weight, manipulation.manipulation_score, manipulation.confidence)
+            (
+                config.manipulation_weight,
+                manipulation.manipulation_score,
+                manipulation.confidence,
+            )
         )
 
     if (
@@ -245,8 +253,8 @@ def aggregate_vision_result(
         if unavailable_roles:
             status = ModuleStatus.UNAVAILABLE_MODEL
             reason = (
-                "No task-trained vision manipulation or deepfake model is registered in "
-                f"'{config.registry_path.as_posix()}' (missing: {', '.join(unavailable_roles)})."
+                "Required vision manipulation or deepfake model is unavailable "
+                f"(missing: {', '.join(unavailable_roles)})."
             )
         elif manipulation.status == ModuleStatus.FAILURE or deepfake.status == ModuleStatus.FAILURE:
             status = ModuleStatus.FAILURE
@@ -274,13 +282,60 @@ def aggregate_vision_result(
     total_w = sum(item[0] for item in active)
     visual_risk_score = round(sum(w * score for w, score, _ in active) / total_w, 4)
     overall_conf = round(sum(w * conf for w, _, conf in active) / total_w, 4)
+
+    ai_metadata_found = has_ai_generation_metadata(exif)
+    out_warnings = list(warnings)
+    if ai_metadata_found:
+        out_warnings.append(
+            "Explicit AI-generation or C2PA provenance metadata was found in image file metadata."
+        )
+
+    has_manip = (
+        manipulation.status in {ModuleStatus.SUCCESS, ModuleStatus.LOW_CONFIDENCE}
+        and manipulation.manipulation_score is not None
+        and manipulation.confidence is not None
+    )
+    has_df = (
+        deepfake.status in {ModuleStatus.SUCCESS, ModuleStatus.LOW_CONFIDENCE}
+        and deepfake.deepfake_score is not None
+        and deepfake.confidence is not None
+    )
+
+    if has_manip and has_df:
+        assert manipulation.manipulation_score is not None
+        assert manipulation.confidence is not None
+        assert deepfake.deepfake_score is not None
+        assert deepfake.confidence is not None
+        m_score = manipulation.manipulation_score
+        m_conf = manipulation.confidence
+        d_score = deepfake.deepfake_score
+        d_conf = deepfake.confidence
+
+        # Disjunctive aggregation: deepfake faces on authentic backgrounds OR
+        # AI-generated wider scenes should not be halved by a low partner score.
+        if d_score >= 0.65:
+            visual_risk_score = round(max(visual_risk_score, 0.85 * d_score + 0.15 * m_score), 4)
+            overall_conf = round(max(overall_conf, min(1.0, d_conf * 0.9)), 4)
+        elif m_score >= 0.82 and (max_face_area_ratio is None or max_face_area_ratio < 0.05):
+            visual_risk_score = round(max(visual_risk_score, 0.85 * m_score + 0.15 * d_score), 4)
+            overall_conf = round(max(overall_conf, min(1.0, m_conf * 0.9)), 4)
+        elif max_face_area_ratio is not None and max_face_area_ratio >= 0.05 and d_score < 0.45:
+            # Portrait framing often triggers whole-image smooth-skin false alarms;
+            # weight the face-specific deepfake detector higher when it sees an authentic face.
+            visual_risk_score = round(min(visual_risk_score, 0.30 * m_score + 0.70 * d_score), 4)
+
+    if ai_metadata_found:
+        visual_risk_score = round(max(visual_risk_score, 0.88), 4)
+        overall_conf = round(max(overall_conf, 0.80), 4)
+
     overall_status = (
         ModuleStatus.SUCCESS
         if overall_conf >= LOW_CONFIDENCE_THRESHOLD
         else ModuleStatus.LOW_CONFIDENCE
     )
 
-    out_warnings = [*warnings, FORENSIC_DISCLAIMER]
+    out_warnings.append(FORENSIC_DISCLAIMER)
+    combined_flagged = list(flagged_frames) if flagged_frames else list(deepfake.flagged_frames)
     return VisionResult(
         status=overall_status,
         status_reason=(
@@ -298,5 +353,6 @@ def aggregate_vision_result(
         exif=exif,
         manipulation=manipulation,
         deepfake=deepfake,
+        flagged_frames=combined_flagged,
         processing_ms=processing_ms,
     )

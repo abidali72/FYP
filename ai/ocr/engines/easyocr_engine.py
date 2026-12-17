@@ -7,6 +7,7 @@ from typing import Any
 
 import numpy as np
 
+from ai.base.fetch import stage_local_ntfs_model_dir
 from ai.base.registry import ModelRegistry, RegistryEntry, sha256_file
 from ai.ocr.config import REPO_ROOT, OCRConfig
 from ai.ocr.engines.base import (
@@ -122,6 +123,8 @@ def _easyocr_version() -> str:
 class EasyOCREngine:
     """Production OCR engine backed by EasyOCR with offline weight safety."""
 
+    supports_contrast_recovery: bool = True
+
     def __init__(
         self,
         config: OCRConfig | None = None,
@@ -138,6 +141,11 @@ class EasyOCREngine:
             registry=registry,
         )
         self._storage_dir = storage_dir
+        load_storage_dir = (
+            stage_local_ntfs_model_dir(storage_dir, sha256_val)
+            if _dir_has_weights(storage_dir)
+            else storage_dir
+        )
 
         use_gpu = self._config.gpu
         if reader_factory is None:
@@ -149,7 +157,7 @@ class EasyOCREngine:
             self._reader = reader_factory(
                 list(self._languages),
                 gpu=use_gpu,
-                model_storage_directory=str(storage_dir),
+                model_storage_directory=str(load_storage_dir),
                 download_enabled=self._config.download_enabled,
                 verbose=False,
                 quantize=self._config.quantize,
@@ -231,3 +239,138 @@ class EasyOCREngine:
                 )
             )
         return boxes
+
+    def refine_low_confidence_boxes(
+        self,
+        rgb_image: np.ndarray,
+        boxes: Sequence[RawTextBox],
+        *,
+        min_confidence: float,
+        skip_fn: Callable[[RawTextBox], bool] | None = None,
+    ) -> list[RawTextBox]:
+        """Split wide below-threshold boxes on background gaps and re-recognize word crops."""
+        if not boxes or not hasattr(self._reader, "recognize"):
+            return list(boxes)
+
+        img_h, img_w = int(rgb_image.shape[0]), int(rgb_image.shape[1])
+        refined: list[RawTextBox] = []
+        for box in boxes:
+            bw = box.x_max - box.x_min
+            bh = box.y_max - box.y_min
+            if (
+                box.confidence >= min_confidence
+                or bw <= 2.2 * max(1.0, bh)
+                or (skip_fn is not None and skip_fn(box))
+            ):
+                refined.append(box)
+                continue
+
+            split_boxes = self._split_and_recognize_box(rgb_image, box, img_w=img_w, img_h=img_h)
+            if not split_boxes:
+                refined.append(box)
+                continue
+
+            orig_chars = max(1, len(box.text.replace(" ", "")))
+            kept = [
+                item
+                for item in split_boxes
+                if item.confidence >= min_confidence and len(item.text) >= 2
+            ]
+            kept_chars = sum(len(item.text.replace(" ", "")) for item in kept)
+            if (
+                kept
+                and (sum(item.confidence for item in kept) / float(len(kept))) > box.confidence
+                and kept_chars >= int(round(0.70 * orig_chars))
+            ):
+                refined.extend(split_boxes)
+            else:
+                refined.append(box)
+
+        return refined
+
+    def _split_and_recognize_box(
+        self,
+        rgb_image: np.ndarray,
+        box: RawTextBox,
+        *,
+        img_w: int,
+        img_h: int,
+    ) -> list[RawTextBox] | None:
+        import cv2
+
+        x0 = max(0, int(math.floor(box.x_min)))
+        y0 = max(0, int(math.floor(box.y_min)))
+        x1 = min(img_w, int(math.ceil(box.x_max)))
+        y1 = min(img_h, int(math.ceil(box.y_max)))
+        if (x1 - x0) < 24 or (y1 - y0) < 8:
+            return None
+
+        patch = cv2.cvtColor(rgb_image[y0:y1, x0:x1], cv2.COLOR_RGB2GRAY)
+        border_pixels = np.concatenate((patch[0, :], patch[-1, :], patch[:, 0], patch[:, -1]))
+        bg_med = float(np.median(border_pixels))
+        diff = np.abs(patch.astype(np.float32) - bg_med)
+        thresh = max(12.0, float(np.percentile(diff, 99.0)) * 0.24)
+        col_ink = (diff >= thresh).any(axis=0)
+
+        h_box = y1 - y0
+        min_gap = max(3, int(round(h_box * 0.16)))
+        spans: list[tuple[int, int]] = []
+        in_word = False
+        word_start = 0
+        zero_run = 0
+        for col_idx, has_ink in enumerate(col_ink):
+            if has_ink:
+                if not in_word:
+                    in_word = True
+                    word_start = col_idx
+                zero_run = 0
+            elif in_word:
+                zero_run += 1
+                if zero_run >= min_gap:
+                    word_end = col_idx - zero_run + 1
+                    if word_end > word_start:
+                        spans.append((word_start, word_end))
+                    in_word = False
+                    zero_run = 0
+        if in_word and (len(col_ink) - zero_run) > word_start:
+            spans.append((word_start, len(col_ink) - zero_run))
+
+        if len(spans) <= 1:
+            return None
+
+        pad_x = max(4, int(round(h_box * 0.15)))
+        horiz_list = [[max(0, ws - pad_x), min(x1 - x0, we + pad_x), 0, h_box] for ws, we in spans]
+        try:
+            raw_words = self._reader.recognize(
+                rgb_image[y0:y1, x0:x1],
+                horizontal_list=horiz_list,
+                free_list=[],
+            )
+        except Exception:
+            return None
+
+        out: list[RawTextBox] = []
+        for item in raw_words:
+            if not isinstance(item, Sequence) or len(item) < 3:
+                continue
+            text_str = str(item[1]).strip()
+            bounds = polygon_to_axis_aligned_bounds(item[0])
+            if not text_str or bounds is None:
+                continue
+            try:
+                conf = float(item[2])
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(conf):
+                continue
+            out.append(
+                RawTextBox(
+                    text=text_str,
+                    confidence=max(0.0, min(1.0, conf)),
+                    x_min=float(x0) + bounds[0],
+                    y_min=float(y0) + bounds[1],
+                    x_max=float(x0) + bounds[2],
+                    y_max=float(y0) + bounds[3],
+                )
+            )
+        return out or None

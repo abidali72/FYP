@@ -8,7 +8,9 @@ from ai.vision.tests.conftest import make_exif_gps_bytes, make_synthetic_image
 from shared.contracts.enums import ModuleStatus
 
 
-def test_compute_ela_generates_heatmap_and_bounded_anomaly_score(tmp_path: Path) -> None:
+def test_compute_ela_generates_heatmap_and_bounded_anomaly_score(
+    tmp_path: Path,
+) -> None:
     """compute_ela writes an external PNG heatmap and produces a [0, 1] anomaly score."""
     img_path = make_synthetic_image(tmp_path / "photo.jpg", fmt="JPEG", size=(96, 96))
     rgb = load_rgb_image(img_path)
@@ -28,7 +30,9 @@ def test_compute_ela_generates_heatmap_and_bounded_anomaly_score(tmp_path: Path)
     assert (out_dir / "sample_ela.png").is_file()
 
 
-def test_inspect_exif_extracts_camera_gps_software_and_handles_stripped(tmp_path: Path) -> None:
+def test_inspect_exif_extracts_camera_gps_software_and_handles_stripped(
+    tmp_path: Path,
+) -> None:
     """inspect_exif extracts camera/GPS/software notes and treats stripped EXIF neutrally."""
     exif_bytes = make_exif_gps_bytes(software="Adobe Photoshop 25.0")
     img_with_exif = make_synthetic_image(

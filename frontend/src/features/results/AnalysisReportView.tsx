@@ -32,6 +32,7 @@ import {
   type AnalysisResponse,
   type AnalysisStatus,
   type EvidenceSource,
+  type FlaggedVideoFrame,
   type FusionResult,
   type GeocoderProvider,
   type ModalityName,
@@ -51,8 +52,19 @@ import {
   isValidCoordinatePair,
 } from "../../utils";
 import { VerificationEvidenceSection } from "./VerificationEvidenceSection";
+import { CredibilityScore } from "./CredibilityScore";
 
 const SAFE_ELA_ARTIFACT_URL_RE = /^\/media\/ela\/[0-9a-fA-F-]+\.png$/;
+const SAFE_FRAME_ARTIFACT_URL_RE =
+  /^\/media\/frames\/[0-9a-fA-F-]+\/[A-Za-z0-9_-]+_frame_\d{1,5}\.png$/;
+
+function buildScopedArtifactUrl(trimmedPath: string): string {
+  const origin = /^https?:\/\//i.test(API_BASE_URL)
+    ? new URL(API_BASE_URL).origin
+    : "";
+  const workspace = getSelectedWorkspace();
+  return `${origin}${trimmedPath}${workspace ? `?workspace=${encodeURIComponent(workspace)}` : ""}`;
+}
 
 function getSafeElaArtifactUrl(
   rawUrl: string | null | undefined,
@@ -62,11 +74,18 @@ function getSafeElaArtifactUrl(
   }
   const trimmed = rawUrl.trim();
   if (!SAFE_ELA_ARTIFACT_URL_RE.test(trimmed)) return null;
-  const origin = /^https?:\/\//i.test(API_BASE_URL)
-    ? new URL(API_BASE_URL).origin
-    : "";
-  const workspace = getSelectedWorkspace();
-  return `${origin}${trimmed}${workspace ? `?workspace=${encodeURIComponent(workspace)}` : ""}`;
+  return buildScopedArtifactUrl(trimmed);
+}
+
+function getSafeFrameArtifactUrl(
+  rawUrl: string | null | undefined,
+): string | null {
+  if (!rawUrl) {
+    return null;
+  }
+  const trimmed = rawUrl.trim();
+  if (!SAFE_FRAME_ARTIFACT_URL_RE.test(trimmed)) return null;
+  return buildScopedArtifactUrl(trimmed);
 }
 
 const NLP_VERDICT_LABELS: Record<NLPVerdict, string> = {
@@ -184,6 +203,12 @@ function resolveKeyFindingSource(
   );
   const ocrLabel = formatModelOriginLabel(results.ocr?.model_meta, "EasyOCR");
 
+  if (lower.startsWith("media + news guidance")) {
+    return "Multimodal media + news guidance";
+  }
+  if (lower.startsWith("media authenticity check")) {
+    return `Vision · ${formatModelOriginLabel(results.vision?.model_meta, "Media authenticity")}`;
+  }
   if (lower.startsWith("nlp ") || lower.includes("linguistic")) {
     return `NLP · ${nlpLabel}`;
   }
@@ -267,7 +292,10 @@ function resolveModuleStatusFallback(
   return formatModuleStatus(status);
 }
 
-function resolveVisionClassificationLabel(vision: VisionResult): string {
+function resolveVisionClassificationLabel(
+  vision: VisionResult,
+  inputType?: AnalysisResponse["input_type"],
+): string {
   if (vision.status === "unavailable_model") {
     return "Model unavailable";
   }
@@ -280,13 +308,241 @@ function resolveVisionClassificationLabel(vision: VisionResult): string {
   if (vision.visual_risk_score === null) {
     return formatModuleStatus(vision.status);
   }
-  if (vision.manipulation?.is_synthetic_suspected) {
-    return "Manipulation / synthetic indicators";
+  const hasAiMetadata =
+    vision.exif?.anomaly_notes.some((note) =>
+      note.includes("AI-generation or C2PA"),
+    ) ?? false;
+  if (hasAiMetadata) {
+    return "AI-generator metadata & synthetic indicators";
+  }
+  const manipScore = vision.manipulation?.manipulation_score ?? 0;
+  const dfScore = vision.deepfake?.deepfake_score ?? 0;
+  if (dfScore >= 0.65 && dfScore >= manipScore) {
+    return "Likely facial deepfake indicators";
+  }
+  if (manipScore >= 0.65 || vision.manipulation?.is_synthetic_suspected) {
+    return inputType === "video"
+      ? "Likely AI-generated / manipulated video"
+      : "Likely AI-generated / manipulated image";
   }
   if (vision.visual_risk_score >= 0.5) {
     return "Elevated visual risk indicators";
   }
   return "Low visual risk indicators";
+}
+
+interface MediaNewsGuidance {
+  mediaHeadline: string;
+  mediaBadgeLabel: string;
+  mediaBadgeVariant: "danger" | "warning" | "success" | "neutral";
+  mediaDetail: string;
+  newsHeadline: string;
+  newsBadgeLabel: string;
+  newsBadgeVariant: "danger" | "warning" | "success" | "info" | "neutral";
+  newsDetail: string;
+  userTakeaway: string;
+}
+
+function collectUnifiedFlaggedFrames(
+  vision: VisionResult | null,
+): FlaggedVideoFrame[] {
+  if (!vision) {
+    return [];
+  }
+  const merged = new Map<number, FlaggedVideoFrame>();
+  for (const frame of vision.deepfake?.flagged_frames ?? []) {
+    merged.set(frame.frame_index, frame);
+  }
+  for (const frame of vision.flagged_frames ?? []) {
+    const existing = merged.get(frame.frame_index);
+    if (
+      !existing ||
+      frame.deepfake_score > existing.deepfake_score ||
+      (!existing.thumbnail_url && frame.thumbnail_url)
+    ) {
+      merged.set(frame.frame_index, frame);
+    }
+  }
+  return Array.from(merged.values()).sort(
+    (a, b) => a.frame_index - b.frame_index,
+  );
+}
+
+function buildMediaNewsGuidance(
+  response: AnalysisResponse,
+): MediaNewsGuidance | null {
+  const { results, input_type: inputType } = response;
+  const vision = results.vision;
+  if (!vision || inputType === "text") {
+    return null;
+  }
+  const isVideo = inputType === "video";
+  const noun = isVideo ? "video" : "image";
+  const visualRisk = vision.visual_risk_score;
+  const manipScore = vision.manipulation?.manipulation_score ?? 0;
+  const dfScore = vision.deepfake?.deepfake_score ?? 0;
+  const hasAiMeta =
+    vision.exif?.anomaly_notes.some((note) =>
+      note.includes("AI-generation or C2PA"),
+    ) ?? false;
+  const unifiedFrames = collectUnifiedFlaggedFrames(vision);
+  const facesDetected = vision.deepfake?.faces_detected ?? 0;
+  const hasPredictiveVision =
+    (vision.status === "success" || vision.status === "low_confidence") &&
+    visualRisk !== null;
+
+  let mediaHeadline: string;
+  let mediaBadgeLabel: string;
+  let mediaBadgeVariant: MediaNewsGuidance["mediaBadgeVariant"];
+  let mediaDetail: string;
+  let mediaHigh = false;
+  let mediaModerate = false;
+
+  if (!hasPredictiveVision || visualRisk === null) {
+    mediaHeadline = `Visual forensics did not score this ${noun}`;
+    mediaBadgeLabel = formatModuleStatus(vision.status);
+    mediaBadgeVariant = "neutral";
+    mediaDetail =
+      vision.status_reason ??
+      `No visual synthetic or deepfake score was produced for this ${noun}.`;
+  } else if (hasAiMeta) {
+    mediaHigh = true;
+    mediaHeadline = isVideo
+      ? "AI-generator / provenance metadata found in video"
+      : "AI-generator / C2PA metadata detected in image";
+    mediaBadgeLabel = "AI metadata detected";
+    mediaBadgeVariant = "danger";
+    mediaDetail = `Embedded generator or Content Credentials metadata flagged synthetic provenance (visual risk ${formatScorePercent(visualRisk)}).`;
+  } else if (dfScore >= 0.65 && dfScore >= manipScore) {
+    mediaHigh = true;
+    mediaHeadline = isVideo
+      ? "Likely facial deepfake detected in video"
+      : "Likely facial deepfake detected in image";
+    mediaBadgeLabel = "Facial deepfake cues";
+    mediaBadgeVariant = "danger";
+    const frameNote =
+      isVideo && unifiedFrames.length > 0
+        ? ` across ${unifiedFrames.length} flagged frame(s)`
+        : "";
+    mediaDetail = `Facial manipulation indicators reached ${formatScorePercent(dfScore)} (${facesDetected} detected face region(s)${frameNote}).`;
+  } else if (
+    manipScore >= 0.65 ||
+    visualRisk >= 0.65 ||
+    vision.manipulation?.is_synthetic_suspected
+  ) {
+    mediaHigh = true;
+    const displayScore = Math.max(visualRisk, manipScore);
+    mediaHeadline = isVideo
+      ? "Likely AI-generated or manipulated video"
+      : "Likely AI-generated or manipulated image";
+    mediaBadgeLabel = isVideo ? "AI / synthetic video" : "AI / synthetic image";
+    mediaBadgeVariant = "danger";
+    const scopeNote =
+      facesDetected === 0
+        ? "Whole-frame synthesis analysis drove this finding (no clear front-facing faces detected)."
+        : `Combined visual forensics scored ${formatScorePercent(displayScore)} across whole-frame and facial checks.`;
+    mediaDetail = `Synthetic texture or splicing indicators reached ${formatScorePercent(displayScore)}. ${scopeNote}`;
+  } else if (visualRisk >= 0.45) {
+    mediaModerate = true;
+    mediaHeadline = `Borderline visual anomalies in ${noun} — inspect details`;
+    mediaBadgeLabel = "Review recommended";
+    mediaBadgeVariant = "warning";
+    mediaDetail = `Visual risk scored ${formatScorePercent(visualRisk)}, which can reflect compression, filters, or subtle AI edits. Check flagged frames or ELA below.`;
+  } else {
+    mediaHeadline = isVideo
+      ? "No strong AI or deepfake indicators in sampled frames"
+      : "No strong AI or deepfake indicators detected";
+    mediaBadgeLabel = "Low visual risk";
+    mediaBadgeVariant = "success";
+    mediaDetail = `Whole-frame and face checks scored ${formatScorePercent(visualRisk)} visual risk. Still verify origin — heavy re-encoding or newer generators can reduce trace artifacts.`;
+  }
+
+  const verification = results.verification;
+  const verdict = verification?.overall_verdict;
+  const nlp = results.nlp;
+  const nlpPredictive =
+    nlp !== null &&
+    nlp !== undefined &&
+    (nlp.status === "success" || nlp.status === "low_confidence") &&
+    nlp.credibility !== null &&
+    nlp.credibility.risk_score !== null;
+  const nlpFake = nlp?.credibility?.risk_score ?? 0;
+
+  let newsHeadline: string;
+  let newsBadgeLabel: string;
+  let newsBadgeVariant: MediaNewsGuidance["newsBadgeVariant"];
+  let newsDetail: string;
+  let newsFlagged = false;
+
+  if (verdict === "refuted") {
+    newsFlagged = true;
+    newsHeadline = "Paired news claim is contradicted by retrieved sources";
+    newsBadgeLabel = "Refuted";
+    newsBadgeVariant = "danger";
+    newsDetail =
+      verification?.grounded_summary ??
+      "External fact-checks or news coverage dispute claims in the accompanying text or extracted media text.";
+  } else if (verdict === "contested") {
+    newsFlagged = true;
+    newsHeadline = "External sources disagree on this news claim";
+    newsBadgeLabel = "Contested";
+    newsBadgeVariant = "warning";
+    newsDetail =
+      verification?.grounded_summary ??
+      "Retrieved sources conflict; cross-check primary reporting before sharing.";
+  } else if (verdict === "supported" || verdict === "partially_supported") {
+    newsHeadline = mediaHigh
+      ? "News topic has supporting coverage — but this visual is flagged"
+      : "External sources align with parts of the news claim";
+    newsBadgeLabel = mediaHigh ? "Media-news mismatch risk" : "Corroborated";
+    newsBadgeVariant = mediaHigh ? "warning" : "success";
+    newsDetail = mediaHigh
+      ? "Real news events are often paired with fake AI images or deepfakes. Verify whether an established newsroom published this exact media."
+      : (verification?.grounded_summary ??
+        "Retrieved fact-check or news sources aligned with claims extracted from this submission.");
+  } else if (nlpPredictive && nlpFake >= 0.65) {
+    newsFlagged = true;
+    newsHeadline = "Paired news text shows high linguistic risk cues";
+    newsBadgeLabel = "Elevated text risk";
+    newsBadgeVariant = "warning";
+    newsDetail = `Text credibility analysis flagged stylistic or deceptive cues (${formatScorePercent(nlpFake)}), while live source corroboration was limited.`;
+  } else if (nlpPredictive) {
+    newsHeadline =
+      "Paired news reads neutrally, external corroboration is limited";
+    newsBadgeLabel = mediaHigh ? "Neutral wording != real media" : "Unverified";
+    newsBadgeVariant = mediaHigh ? "warning" : "info";
+    newsDetail = `Formal or neutral news wording scored ${formatScorePercent(nlpFake)} text risk; always verify whether trusted outlets published this exact ${noun}.`;
+  } else {
+    newsHeadline = "No accompanying news headline or claim analyzed";
+    newsBadgeLabel = "Media only";
+    newsBadgeVariant = "neutral";
+    newsDetail = `No readable caption, news claim, or audio transcript was available. Paste the shared headline alongside the ${noun} for news cross-checking.`;
+  }
+
+  let userTakeaway: string;
+  if (mediaHigh && newsFlagged) {
+    userTakeaway = `High caution: visual checks flag this ${noun} as likely AI-generated or deepfaked AND the accompanying news claim shows contradiction or elevated text risk.`;
+  } else if (mediaHigh) {
+    userTakeaway = `Visual warning: this ${noun} shows strong synthetic or deepfake indicators — do not treat it as authentic camera footage even if the accompanying news sounds credible.`;
+  } else if (newsFlagged) {
+    userTakeaway = `Claim warning: visual tampering cues are low, which can happen when authentic images or clips are reused out of context alongside misleading news.`;
+  } else if (mediaModerate) {
+    userTakeaway = `Review recommended: visual indicators sit in a borderline zone. Inspect the flagged video frames or ELA heatmap and confirm the original publisher.`;
+  } else {
+    userTakeaway = `Lower indicator risk: neither visual checks nor paired text triggered strong risk flags, though source provenance should still be confirmed before reposting.`;
+  }
+
+  return {
+    mediaHeadline,
+    mediaBadgeLabel,
+    mediaBadgeVariant,
+    mediaDetail,
+    newsHeadline,
+    newsBadgeLabel,
+    newsBadgeVariant,
+    newsDetail,
+    userTakeaway,
+  };
 }
 
 function buildReportLimitations(response: AnalysisResponse): string[] {
@@ -388,10 +644,13 @@ function buildReportLimitations(response: AnalysisResponse): string[] {
 
 export function AnalysisReportView({
   response,
+  standalone = false,
 }: {
   response: AnalysisResponse;
+  standalone?: boolean;
 }) {
   const [copiedId, setCopiedId] = useState(false);
+  const [showElaPreview, setShowElaPreview] = useState(false);
   const [locationSelection, setLocationSelection] = useState<{
     analysisId: string;
     index: number;
@@ -468,6 +727,8 @@ export function AnalysisReportView({
   const visionSources = results.vision
     ? resolveVisionSubCheckSources(results.vision)
     : null;
+  const mediaNewsGuidance = buildMediaNewsGuidance(response);
+  const unifiedFlaggedFrames = collectUnifiedFlaggedFrames(results.vision);
   const nlpCheckLabel = formatModelOriginLabel(
     results.nlp?.model_meta,
     "NLP credibility check",
@@ -538,7 +799,10 @@ export function AnalysisReportView({
       )}
 
       {/* Final assessment, report metadata, credibility & confidence */}
-      <Card>
+      <Card
+        id={standalone ? "assessment" : undefined}
+        className={standalone ? "rp-assessment" : undefined}
+      >
         <CardHeader>
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
@@ -560,7 +824,7 @@ export function AnalysisReportView({
           <RiskTierBadge tier={finalResult?.risk_tier ?? null} />
         </CardHeader>
 
-        <CardContent className="space-y-6">
+        <CardContent className={standalone ? "rp-body" : "space-y-6"}>
           <dl className="grid gap-3 rounded-lg border border-border-subtle bg-elevated/40 p-3.5 text-xs sm:grid-cols-2 lg:grid-cols-4">
             <div className="min-w-0">
               <dt className="text-[11px] font-medium text-ink-muted">
@@ -619,20 +883,30 @@ export function AnalysisReportView({
             </div>
           </dl>
 
-          <div className="grid gap-6 md:grid-cols-[auto_1fr_auto] md:items-center">
-            <div className="rounded-lg border border-border-subtle bg-elevated/45 px-5 py-4">
-              <p className="text-xs text-ink-muted">Credibility score</p>
-              <p className="mt-1 font-mono tabular-nums text-2xl font-semibold text-ink">
-                {credibilityScore !== null
-                  ? formatScorePercent(credibilityScore)
-                  : "Unavailable"}
-              </p>
-              <p className="mt-1 text-[11px] text-ink-muted">
-                {credibilityScore !== null
-                  ? "Based on combined risk"
-                  : "No models scored"}
-              </p>
-            </div>
+          <div
+            className={
+              standalone
+                ? "rp-metrics"
+                : "grid gap-6 md:grid-cols-[auto_1fr_auto] md:items-center"
+            }
+          >
+            {standalone ? (
+              <CredibilityScore value={credibilityScore} />
+            ) : (
+              <div className="rounded-lg border border-border-subtle bg-elevated/45 px-5 py-4">
+                <p className="text-xs text-ink-muted">Credibility score</p>
+                <p className="mt-1 font-mono tabular-nums text-2xl font-semibold text-ink">
+                  {credibilityScore !== null
+                    ? formatScorePercent(credibilityScore)
+                    : "Unavailable"}
+                </p>
+                <p className="mt-1 text-[11px] text-ink-muted">
+                  {credibilityScore !== null
+                    ? "Based on combined risk"
+                    : "No models scored"}
+                </p>
+              </div>
+            )}
 
             <div className="space-y-4">
               <RiskSpectrumBar
@@ -646,7 +920,11 @@ export function AnalysisReportView({
                   label="Active fusion weights"
                 />
               )}
-              <p className="text-[11px] text-ink-muted">
+              <p
+                role="note"
+                aria-label="Disclaimer"
+                className="text-[11px] text-ink-muted"
+              >
                 {finalResult?.disclaimer ?? DEFAULT_AI_DISCLAIMER}
               </p>
             </div>
@@ -663,6 +941,60 @@ export function AnalysisReportView({
             <p className="text-sm leading-relaxed text-ink-secondary">
               {finalResult.summary}
             </p>
+          )}
+
+          {mediaNewsGuidance && (
+            <section
+              aria-label="Media authenticity and news guidance"
+              className="space-y-3 rounded-lg border border-border-subtle bg-elevated/45 p-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-semibold uppercase tracking-wide text-ink-secondary">
+                  Media authenticity &amp; news guidance
+                </p>
+                <Badge variant={mediaNewsGuidance.mediaBadgeVariant} dot>
+                  {mediaNewsGuidance.mediaBadgeLabel}
+                </Badge>
+              </div>
+              <div className="grid gap-3 md:grid-cols-2">
+                <div className="rounded-md border border-border-subtle bg-surface p-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <span className="font-medium text-ink-muted">
+                      Visual media check
+                    </span>
+                    <Badge variant={mediaNewsGuidance.mediaBadgeVariant}>
+                      {mediaNewsGuidance.mediaBadgeLabel}
+                    </Badge>
+                  </div>
+                  <p className="mt-1.5 text-sm font-semibold text-ink">
+                    {mediaNewsGuidance.mediaHeadline}
+                  </p>
+                  <p className="mt-1 leading-relaxed text-ink-secondary">
+                    {mediaNewsGuidance.mediaDetail}
+                  </p>
+                </div>
+                <div className="rounded-md border border-border-subtle bg-surface p-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <span className="font-medium text-ink-muted">
+                      With this news / claim
+                    </span>
+                    <Badge variant={mediaNewsGuidance.newsBadgeVariant}>
+                      {mediaNewsGuidance.newsBadgeLabel}
+                    </Badge>
+                  </div>
+                  <p className="mt-1.5 text-sm font-semibold text-ink">
+                    {mediaNewsGuidance.newsHeadline}
+                  </p>
+                  <p className="mt-1 leading-relaxed text-ink-secondary">
+                    {mediaNewsGuidance.newsDetail}
+                  </p>
+                </div>
+              </div>
+              <p className="rounded-md border border-border-subtle bg-canvas/70 px-3 py-2 text-xs leading-relaxed text-ink-secondary">
+                <span className="font-semibold text-ink">User takeaway: </span>
+                {mediaNewsGuidance.userTakeaway}
+              </p>
+            </section>
           )}
 
           {/* Model confidence values across modules */}
@@ -794,13 +1126,20 @@ export function AnalysisReportView({
         </CardContent>
       </Card>
 
-      <VerificationEvidenceSection
-        urlExtraction={results.url_extraction}
-        verification={results.verification}
-      />
+      {(results.url_extraction || results.verification) && (
+        <div id={standalone ? "report-evidence" : undefined}>
+          <VerificationEvidenceSection
+            urlExtraction={results.url_extraction}
+            verification={results.verification}
+          />
+        </div>
+      )}
 
       {/* NLP classification & Vision classification */}
-      <div className="grid gap-6 lg:grid-cols-2">
+      <div
+        id={standalone ? "report-modules" : undefined}
+        className="grid gap-6 lg:grid-cols-2"
+      >
         <Card>
           <CardHeader>
             <div>
@@ -1075,7 +1414,10 @@ export function AnalysisReportView({
                   <div>
                     <dt className="text-ink-muted">Classification</dt>
                     <dd className="mt-0.5 font-medium text-ink">
-                      {resolveVisionClassificationLabel(results.vision)}
+                      {resolveVisionClassificationLabel(
+                        results.vision,
+                        response.input_type,
+                      )}
                     </dd>
                   </div>
                   <div>
@@ -1144,32 +1486,63 @@ export function AnalysisReportView({
                   </div>
                 </dl>
 
-                {results.vision.ela && (
-                  <div className="space-y-1 text-xs text-ink-muted">
-                    <p>
-                      ELA anomaly score:{" "}
-                      <span className="font-mono tabular-nums font-medium text-ink">
-                        {formatScorePercent(results.vision.ela.anomaly_score)}
-                      </span>
-                      {results.vision.ela.summary
-                        ? ` · ${results.vision.ela.summary}`
-                        : ""}{" "}
-                      · Check: {visionSources?.elaSource ?? "ELA check"}
-                    </p>
-                    {getSafeElaArtifactUrl(results.vision.ela.artifact_url) && (
-                      <a
-                        href={getSafeElaArtifactUrl(
-                          results.vision.ela.artifact_url,
-                        )!}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 font-medium text-accent hover:text-accent-hover hover:underline"
-                      >
-                        View ELA heatmap
-                      </a>
-                    )}
-                  </div>
-                )}
+                {results.vision.ela &&
+                  (() => {
+                    const elaUrl = getSafeElaArtifactUrl(
+                      results.vision.ela.artifact_url,
+                    );
+                    return (
+                      <div className="space-y-2 text-xs text-ink-muted">
+                        <p>
+                          ELA anomaly score:{" "}
+                          <span className="font-mono tabular-nums font-medium text-ink">
+                            {formatScorePercent(
+                              results.vision.ela.anomaly_score,
+                            )}
+                          </span>
+                          {results.vision.ela.summary
+                            ? ` · ${results.vision.ela.summary}`
+                            : ""}{" "}
+                          · Check: {visionSources?.elaSource ?? "ELA check"}
+                        </p>
+                        {elaUrl && (
+                          <div className="flex flex-wrap items-center gap-3">
+                            <a
+                              href={elaUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 font-medium text-accent hover:text-accent-hover hover:underline"
+                            >
+                              View ELA heatmap
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() => setShowElaPreview((prev) => !prev)}
+                              className="text-xs font-medium text-ink-secondary underline-offset-2 hover:text-ink hover:underline"
+                            >
+                              {showElaPreview
+                                ? "Hide inline preview"
+                                : "Preview ELA heatmap inline"}
+                            </button>
+                          </div>
+                        )}
+                        {elaUrl && showElaPreview && (
+                          <div className="space-y-1.5 rounded-lg border border-border-subtle bg-elevated/45 p-2.5">
+                            <img
+                              src={elaUrl}
+                              alt="Error Level Analysis heatmap highlighting compression differences"
+                              className="max-h-56 w-full rounded border border-border-subtle bg-canvas object-contain"
+                            />
+                            <p className="text-[11px] leading-relaxed text-ink-muted">
+                              Bright high-contrast patches relative to nearby
+                              areas can indicate spliced, re-saved, or edited
+                              regions.
+                            </p>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                 {results.vision.exif && (
                   <div className="space-y-1 text-xs text-ink-muted">
@@ -1203,30 +1576,57 @@ export function AnalysisReportView({
                   </div>
                 )}
 
-                {results.vision.deepfake &&
-                  results.vision.deepfake.flagged_frames.length > 0 && (
-                    <div className="space-y-1 text-xs">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <p className="font-medium text-ink-secondary">
-                          Flagged frames
-                        </p>
-                        <span className="text-[11px] text-ink-muted">
-                          Check:{" "}
-                          {visionSources?.deepfakeSource ??
-                            "Face detector + deepfake model"}
-                        </span>
-                      </div>
-                      <ul className="space-y-1 font-mono text-ink-muted">
-                        {results.vision.deepfake.flagged_frames.map((frame) => (
-                          <li key={frame.frame_index} className="tabular-nums">
-                            Frame {frame.frame_index} (
-                            {frame.timestamp_seconds.toFixed(1)}s) ·{" "}
-                            {formatScorePercent(frame.deepfake_score)}
-                          </li>
-                        ))}
-                      </ul>
+                {unifiedFlaggedFrames.length > 0 && (
+                  <div className="space-y-2 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="font-medium text-ink-secondary">
+                        Flagged frames ({unifiedFlaggedFrames.length})
+                      </p>
+                      <span className="text-[11px] text-ink-muted">
+                        Checks:{" "}
+                        {visionSources?.deepfakeSource ??
+                          "Manipulation + facial deepfake checks"}
+                      </span>
                     </div>
-                  )}
+                    <div className="grid gap-2.5 sm:grid-cols-2">
+                      {unifiedFlaggedFrames.map((frame) => {
+                        const frameUrl = getSafeFrameArtifactUrl(
+                          frame.thumbnail_url,
+                        );
+                        return (
+                          <div
+                            key={frame.frame_index}
+                            className="overflow-hidden rounded-lg border border-border-subtle bg-elevated/45"
+                          >
+                            {frameUrl && (
+                              <a
+                                href={frameUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="block bg-canvas"
+                              >
+                                <img
+                                  src={frameUrl}
+                                  alt={`Flagged video frame ${frame.frame_index} at ${frame.timestamp_seconds.toFixed(1)}s`}
+                                  className="h-28 w-full object-cover"
+                                />
+                              </a>
+                            )}
+                            <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 font-mono text-[11px] tabular-nums text-ink-secondary">
+                              <span>
+                                Frame {frame.frame_index} (
+                                {frame.timestamp_seconds.toFixed(1)}s)
+                              </span>
+                              <span className="font-semibold text-ink">
+                                {formatScorePercent(frame.deepfake_score)}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </>
             )}
           </CardContent>
@@ -1476,7 +1876,7 @@ export function AnalysisReportView({
         </div>
       )}
 
-      <Card variant="subtle">
+      <Card variant="subtle" id={standalone ? "report-notes" : undefined}>
         <CardHeader>
           <div>
             <CardTitle>Notes and limitations</CardTitle>

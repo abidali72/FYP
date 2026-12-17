@@ -359,7 +359,7 @@ export function VideoAnalysisFeature() {
                   }
                 }}
                 disabled={submitting}
-                placeholder="Clip description or claim"
+                placeholder="News headline, clip description, or claim shared with this video"
                 className="h-9 w-full rounded-md border border-border-subtle bg-canvas px-3 text-sm text-ink placeholder:text-ink-muted focus:border-accent focus:outline-none"
               />
             </div>

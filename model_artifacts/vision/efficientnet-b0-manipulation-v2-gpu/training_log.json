@@ -1,0 +1,55 @@
+{
+  "model_id": "efficientnet-b0-manipulation-v2-gpu",
+  "version": "2.0.0",
+  "task": "manipulation",
+  "architecture": "torchvision_efficientnet_b0",
+  "base_model": "torchvision/efficientnet_b0",
+  "device": "cuda",
+  "seed": 42,
+  "started_at": "2026-12-13T15:18:59.912806+00:00",
+  "finished_at": "2026-12-13T15:23:07.946529+00:00",
+  "torch_version": "2.14.1+cu130",
+  "torchvision_version": "0.29.1+cu130",
+  "split_sizes": {
+    "train": 9645,
+    "valid": 382,
+    "test": 403
+  },
+  "train_label_distribution": {
+    "manipulated": 4827,
+    "authentic": 4818
+  },
+  "epochs": [
+    {
+      "epoch": 1,
+      "train_loss": 0.264178,
+      "valid_accuracy": 0.965969,
+      "valid_macro_f1": 0.965966
+    },
+    {
+      "epoch": 2,
+      "train_loss": 0.128238,
+      "valid_accuracy": 0.971204,
+      "valid_macro_f1": 0.971188
+    },
+    {
+      "epoch": 3,
+      "train_loss": 0.085588,
+      "valid_accuracy": 0.965969,
+      "valid_macro_f1": 0.965963
+    },
+    {
+      "epoch": 4,
+      "train_loss": 0.061113,
+      "valid_accuracy": 0.958115,
+      "valid_macro_f1": 0.958042
+    },
+    {
+      "epoch": 5,
+      "train_loss": 0.040458,
+      "valid_accuracy": 0.968586,
+      "valid_macro_f1": 0.968579
+    }
+  ],
+  "best_valid_macro_f1": 0.971188
+}

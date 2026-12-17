@@ -21,6 +21,7 @@ import httpx
 import numpy as np
 
 from ai.base.fetch import ModelChecksumError
+from ai.nlp.inference.urdu_translator import UrduTranslatorProtocol, contains_urdu_script
 from app.core.exceptions import AppError
 from app.services.outbound_http import PublicHTTPTransport, clean_external_text, parse_external_xml
 from app.services.rag_retrieval import (
@@ -34,7 +35,209 @@ from shared.contracts.verification import NewsCoverageArticle, NewsVerificationS
 
 logger = logging.getLogger(__name__)
 
-# Publisher coverage adapted from Jamil255/new_scraper_pipeline (faa99f0).
+
+# Publisher coverage adapted from Jamil255/new_scraper_pipeline (faa99f0)
+# and expanded across major Pakistani news channels for multi-source clustering.
+@dataclass(frozen=True, slots=True)
+class PakistaniChannelSpec:
+    """Public metadata and feed/sitemap endpoints for a Pakistani news outlet."""
+
+    domain: str
+    name: str
+    listing_urls: tuple[str, ...] = ()
+    language: str = "en"
+
+
+_DAWN_SECTION_URL = "https://www.dawn.com/pakistan"
+_DAWN_STORY_PATH = re.compile(r"^(/news/[0-9]+)(?:/[^/]*)?/?$")
+
+PAKISTANI_NEWS_CHANNELS: tuple[PakistaniChannelSpec, ...] = (
+    PakistaniChannelSpec(
+        domain="dawn.com",
+        name="Dawn",
+        listing_urls=(
+            "https://www.dawn.com/feeds/pakistan",
+            "https://www.dawn.com/feeds/home",
+            "https://www.dawn.com/feeds/latest-news",
+            _DAWN_SECTION_URL,
+            "https://www.dawn.com/feeds/sitemap",
+        ),
+    ),
+    PakistaniChannelSpec(
+        domain="geo.tv",
+        name="Geo News",
+        listing_urls=(
+            "https://www.geo.tv/rss/1/1",
+            "https://www.geo.tv/rss/1/2",
+        ),
+    ),
+    PakistaniChannelSpec(
+        domain="arynews.tv",
+        name="ARY News",
+        listing_urls=("https://arynews.tv/feed",),
+    ),
+    PakistaniChannelSpec(
+        domain="tribune.com.pk",
+        name="The Express Tribune",
+        listing_urls=(
+            "https://tribune.com.pk/feed/pakistan",
+            "https://tribune.com.pk/feed/home",
+        ),
+    ),
+    PakistaniChannelSpec(
+        domain="thenews.com.pk",
+        name="The News International",
+        listing_urls=(
+            "https://www.thenews.com.pk/rss/1/1",
+            "https://www.thenews.com.pk/rss/1/2",
+        ),
+    ),
+    PakistaniChannelSpec(
+        domain="english.aaj.tv",
+        name="Aaj News",
+        listing_urls=(
+            "https://english.aaj.tv/feeds/pakistan",
+            "https://english.aaj.tv/feeds/latest-news",
+        ),
+    ),
+    PakistaniChannelSpec(
+        domain="brecorder.com",
+        name="Business Recorder",
+        listing_urls=(
+            "https://www.brecorder.com/feeds/pakistan",
+            "https://www.brecorder.com/feeds/latest-news",
+        ),
+    ),
+    PakistaniChannelSpec(
+        domain="92newshd.tv",
+        name="92 News HD",
+        listing_urls=("https://92newshd.tv/feed/",),
+    ),
+    PakistaniChannelSpec(
+        domain="24newshd.tv",
+        name="24 News HD",
+        listing_urls=("https://www.24newshd.tv/sitemap_news.xml",),
+    ),
+    PakistaniChannelSpec(
+        domain="dunyanews.tv",
+        name="Dunya News",
+        listing_urls=("https://dunyanews.tv/sitemap.xml",),
+    ),
+    PakistaniChannelSpec(
+        domain="bolnews.com",
+        name="BOL News",
+        listing_urls=("https://www.bolnews.com/news-sitemap.xml",),
+    ),
+    PakistaniChannelSpec(
+        domain="nation.com.pk",
+        name="The Nation",
+        listing_urls=("https://www.nation.com.pk/sitemap_news.xml",),
+    ),
+    PakistaniChannelSpec(
+        domain="pakistantoday.com.pk",
+        name="Pakistan Today",
+        listing_urls=("https://www.pakistantoday.com.pk/sitemaps/sitemap-articles-1.xml",),
+    ),
+    PakistaniChannelSpec(
+        domain="app.com.pk",
+        name="Associated Press of Pakistan",
+        listing_urls=("https://www.app.com.pk/feed/",),
+    ),
+    PakistaniChannelSpec(
+        domain="dailytimes.com.pk",
+        name="Daily Times",
+        listing_urls=("https://dailytimes.com.pk/feed/",),
+    ),
+    PakistaniChannelSpec(
+        domain="propakistani.pk",
+        name="ProPakistani",
+        listing_urls=("https://propakistani.pk/feed/",),
+    ),
+    PakistaniChannelSpec(
+        domain="suchtv.pk",
+        name="Such TV",
+        listing_urls=("https://www.suchtv.pk/pakistan.feed?type=rss",),
+    ),
+    PakistaniChannelSpec(
+        domain="minutemirror.com.pk",
+        name="Minute Mirror",
+        listing_urls=("https://minutemirror.com.pk/feed/",),
+    ),
+    PakistaniChannelSpec(
+        domain="urdupoint.com",
+        name="UrduPoint",
+        listing_urls=("https://www.urdupoint.com/en/sitemap/sitemap-news.xml",),
+    ),
+    PakistaniChannelSpec(
+        domain="dawnnews.tv",
+        name="Dawn News Urdu",
+        listing_urls=(
+            "https://www.dawnnews.tv/feeds/pakistan",
+            "https://www.dawnnews.tv/feeds/latest-news",
+        ),
+        language="ur",
+    ),
+    PakistaniChannelSpec(
+        domain="aaj.tv",
+        name="Aaj News Urdu",
+        listing_urls=(
+            "https://www.aaj.tv/feeds/pakistan",
+            "https://www.aaj.tv/feeds/latest-news",
+        ),
+        language="ur",
+    ),
+    PakistaniChannelSpec(
+        domain="humnews.pk",
+        name="Hum News",
+        listing_urls=(
+            "https://www.humnews.pk/feeds/pakistan",
+            "https://www.humnews.pk/feeds/home",
+        ),
+        language="ur",
+    ),
+    PakistaniChannelSpec(
+        domain="express.pk",
+        name="Express News",
+        listing_urls=("https://www.express.pk/feed/",),
+        language="ur",
+    ),
+    PakistaniChannelSpec(
+        domain="jang.com.pk",
+        name="Daily Jang",
+        listing_urls=("https://jang.com.pk/rss/1/1",),
+        language="ur",
+    ),
+    PakistaniChannelSpec(domain="samaa.tv", name="Samaa TV"),
+    PakistaniChannelSpec(domain="gnnhd.tv", name="GNN"),
+    PakistaniChannelSpec(domain="express.com.pk", name="Express News"),
+    PakistaniChannelSpec(domain="ptv.com.pk", name="PTV World"),
+    PakistaniChannelSpec(domain="radio.gov.pk", name="Radio Pakistan"),
+)
+
+_PAKISTANI_SITE_LEAD_BATCHES: tuple[tuple[str, ...], ...] = (
+    (
+        "geo.tv",
+        "arynews.tv",
+        "tribune.com.pk",
+        "thenews.com.pk",
+        "samaa.tv",
+        "dunyanews.tv",
+        "english.aaj.tv",
+        "brecorder.com",
+    ),
+    (
+        "24newshd.tv",
+        "92newshd.tv",
+        "bolnews.com",
+        "nation.com.pk",
+        "pakistantoday.com.pk",
+        "app.com.pk",
+        "dailytimes.com.pk",
+        "humnews.pk",
+        "propakistani.pk",
+    ),
+)
+
 _PUBLISHERS = {
     "abcnews.go.com": "ABC News",
     "aljazeera.com": "Al Jazeera",
@@ -45,7 +248,6 @@ _PUBLISHERS = {
     "breitbart.com": "Breitbart",
     "cbsnews.com": "CBS News",
     "cnn.com": "CNN",
-    "dawn.com": "Dawn",
     "dw.com": "DW",
     "euronews.com": "Euronews",
     "factcheck.org": "FactCheck.org",
@@ -63,6 +265,7 @@ _PUBLISHERS = {
     "theguardian.com": "The Guardian",
     "time.com": "TIME",
     "who.int": "WHO",
+    **{channel.domain: channel.name for channel in PAKISTANI_NEWS_CHANNELS},
 }
 _UNREADABLE_HOSTS = frozenset(
     {
@@ -79,28 +282,27 @@ _UNREADABLE_HOSTS = frozenset(
         "t.co",
     }
 )
-_DAWN_SECTION_URL = "https://www.dawn.com/pakistan"
-_DAWN_STORY_PATH = re.compile(r"^(/news/[0-9]+)(?:/[^/]*)?/?$")
 _PUBLISHER_LISTINGS: dict[str, tuple[str, ...]] = {
     "theguardian.com": ("https://www.theguardian.com/world/rss",),
     "aljazeera.com": ("https://www.aljazeera.com/xml/rss/all.xml",),
     "bbc.co.uk": ("https://feeds.bbci.co.uk/news/world/rss.xml",),
-    "dawn.com": (
-        "https://www.dawn.com/feeds/pakistan",
-        "https://www.dawn.com/feeds/home",
-        "https://www.dawn.com/feeds/latest-news",
-        _DAWN_SECTION_URL,
-        "https://www.dawn.com/feeds/sitemap",
-    ),
     "npr.org": ("https://feeds.npr.org/1001/rss.xml",),
     "dw.com": ("https://rss.dw.com/xml/rss-en-world",),
     "foxnews.com": ("https://moxie.foxnews.com/google-publisher/world.xml",),
     "time.com": ("https://time.com/feed/",),
+    **{
+        channel.domain: channel.listing_urls
+        for channel in PAKISTANI_NEWS_CHANNELS
+        if channel.listing_urls
+    },
 }
 _FEED_DOMAIN_ALIASES: dict[str, set[str]] = {
     "bbc.co.uk": {"bbc.co.uk", "bbc.com"},
     "bbc.com": {"bbc.co.uk", "bbc.com"},
 }
+_MAX_DISCOVERED_ARTICLES = 10
+_MAX_DIRECT_SCRAPE = 8
+_MAX_ENRICHED_ARTICLES = 10
 _FEED_MAX_BYTES = 1536 * 1024
 _CONTENT_ENCODED_TAG = "{http://purl.org/rss/1.0/modules/content/}encoded"
 _RSS_BOILERPLATE_CLASSES = frozenset(
@@ -386,6 +588,33 @@ def _extract_rss_html_text(raw_html: str) -> str:
     return extractor.text()
 
 
+def sitemap_slug_title(url: str) -> str | None:
+    """Derive a readable headline from a news sitemap URL slug when <news:title> is absent."""
+    try:
+        path = urlsplit(url).path.strip("/")
+    except ValueError:
+        return None
+    if not path:
+        return None
+    segment = path.rsplit("/", 1)[-1]
+    lower_seg = segment.lower()
+    if lower_seg in {"live", "pakistan", "world", "latest", "latest-news", "epaper"}:
+        return None
+    if lower_seg.startswith("epaper"):
+        return None
+    cleaned = re.sub(r"\.(?:html?|php|aspx?)$", "", segment, flags=re.IGNORECASE)
+    cleaned = re.sub(r"^\d{4,}-", "", cleaned)
+    cleaned = re.sub(r"-\d{4,}$", "", cleaned)
+    if "-" not in cleaned and "_" not in cleaned:
+        return None
+    words = [part for part in re.split(r"[-_]+", cleaned) if part]
+    alpha_words = [word for word in words if any(ch.isalpha() for ch in word)]
+    if len(words) < 4 or len(alpha_words) < 3:
+        return None
+    title = " ".join(words)
+    return title[:1].upper() + title[1:]
+
+
 def _parse_feed_entries(
     payload: bytes, domain: str
 ) -> list[tuple[NewsCoverageArticle, str | None]]:
@@ -403,6 +632,7 @@ def _parse_feed_entries(
             lastmod = ""
             news_title = ""
             pub_date = ""
+            news_lang = ""
             for child in url_el:
                 local = child.tag.rsplit("}", 1)[-1]
                 if local == "loc":
@@ -416,7 +646,15 @@ def _parse_feed_entries(
                             news_title = " ".join((news_child.text or "").split())
                         elif news_local == "publication_date":
                             pub_date = (news_child.text or "").strip()
-            if not news_title or len(loc) > 2048 or _publisher_domain(loc) not in allowed_domains:
+                        elif news_local == "language":
+                            news_lang = (news_child.text or "").strip().lower()
+            if news_lang and not news_lang.startswith("en"):
+                continue
+            if len(loc) > 2048 or _publisher_domain(loc) not in allowed_domains:
+                continue
+            if not news_title:
+                news_title = sitemap_slug_title(loc) or ""
+            if not news_title:
                 continue
             entries.append(
                 (
@@ -470,15 +708,25 @@ def _rss_articles(payload: bytes, domain: str) -> list[NewsCoverageArticle]:
     return [article for article, _ in _parse_feed_entries(payload, domain)]
 
 
-def _google_site_rss_articles(payload: bytes, domain: str) -> list[NewsCoverageArticle]:
+def _google_site_rss_articles(
+    payload: bytes,
+    domain: str,
+    *,
+    allowed_domains: set[str] | None = None,
+) -> list[NewsCoverageArticle]:
     """Parse site-scoped Google News RSS leads when direct publisher XML feeds fail."""
     if b"\x00" in payload or _XML_DECLARATION.search(payload):
         return []
-    publisher_name = _PUBLISHERS.get(domain, domain)
-    allowed_domains = _FEED_DOMAIN_ALIASES.get(domain, {domain})
+    domain_pool = (
+        set(allowed_domains)
+        if allowed_domains is not None
+        else set(_FEED_DOMAIN_ALIASES.get(domain, {domain}))
+    )
+    name_to_domain = {_PUBLISHERS[dom].casefold(): dom for dom in domain_pool if dom in _PUBLISHERS}
+    default_publisher = _PUBLISHERS.get(domain, domain)
     root = parse_external_xml(payload)
     articles: list[NewsCoverageArticle] = []
-    for item in root.findall("./channel/item")[:40]:
+    for item in root.findall("./channel/item")[:50]:
         url = (item.findtext("link") or "").strip().partition("#")[0]
         title = " ".join((item.findtext("title") or "").split())
         if not title or not url or len(url) > 2048:
@@ -487,13 +735,23 @@ def _google_site_rss_articles(payload: bytes, domain: str) -> list[NewsCoverageA
         src_text = (source_el.text or "").strip() if source_el is not None else ""
         src_url = (source_el.attrib.get("url") or "").strip() if source_el is not None else ""
         src_host = (_is_readable_article_url(src_url) or "") if src_url else ""
-        matches_domain = (
-            (_publisher_domain(url) in allowed_domains)
-            or (src_host in allowed_domains)
-            or (publisher_name.casefold() in src_text.casefold())
-        )
-        if not matches_domain:
+        url_dom = _publisher_domain(url)
+
+        matched_domain: str | None = None
+        if url_dom in domain_pool:
+            matched_domain = url_dom
+        elif src_host in domain_pool:
+            matched_domain = src_host
+        else:
+            src_low = src_text.casefold()
+            for known_name, known_dom in name_to_domain.items():
+                if known_name in src_low:
+                    matched_domain = known_dom
+                    break
+        if matched_domain is None:
             continue
+
+        publisher_name = _PUBLISHERS.get(matched_domain, default_publisher)
         for suffix in (f" - {src_text}", f" - {publisher_name}"):
             if suffix != " - " and title.endswith(suffix):
                 title = title[: -len(suffix)].strip()
@@ -523,6 +781,8 @@ class PublisherNewsScraper:
         client_factory: Callable[[], httpx.Client] | None = None,
         article_fetcher: UrlFetcherService | None = None,
         sentence_embedder: object | None = None,
+        urdu_translator: UrduTranslatorProtocol | None = None,
+        low_memory_inference: bool = False,
     ) -> None:
         self._timeout = min(timeout_seconds, 5.0)
         self._client_factory = client_factory
@@ -531,6 +791,8 @@ class PublisherNewsScraper:
             max_images_to_inspect=0,
         )
         self._sentence_embedder = sentence_embedder
+        self._urdu_translator = urdu_translator
+        self._low_memory = low_memory_inference
         self._lock = Lock()
         self._feed_cache: dict[str, tuple[float, list[NewsCoverageArticle]]] = {}
         self._feed_bodies: dict[str, tuple[float, str]] = {}
@@ -605,6 +867,58 @@ class PublisherNewsScraper:
             return _parse_feed_entries(payload, domain)
         except (httpx.HTTPError, ET.ParseError, ValueError):
             return []
+
+    def _translator_available(self) -> bool:
+        translator = self._urdu_translator
+        if translator is None:
+            return False
+        is_avail = getattr(translator, "is_available", None)
+        return not callable(is_avail) or bool(is_avail())
+
+    def _translate_texts(self, texts: Sequence[str]) -> list[str]:
+        if not texts or not self._translator_available():
+            return list(texts)
+        assert self._urdu_translator is not None
+        try:
+            translated = self._urdu_translator.translate_texts(texts)
+            if len(translated) == len(texts):
+                return list(translated)
+        except ModelChecksumError:
+            raise
+        except Exception as exc:
+            logger.warning(
+                "Urdu-to-English feed translation failed cleanly.",
+                extra={"error_type": type(exc).__name__},
+            )
+        return list(texts)
+
+    def _translate_urdu_articles(
+        self, articles: list[NewsCoverageArticle]
+    ) -> list[NewsCoverageArticle]:
+        if not articles or not self._translator_available():
+            return articles
+        to_translate: list[str] = []
+        title_slots: dict[int, int] = {}
+        desc_slots: dict[int, int] = {}
+        for idx, art in enumerate(articles):
+            if contains_urdu_script(art.title):
+                title_slots[idx] = len(to_translate)
+                to_translate.append(art.title)
+            if art.description and contains_urdu_script(art.description):
+                desc_slots[idx] = len(to_translate)
+                to_translate.append(art.description[:420])
+        if not to_translate:
+            return articles
+        translated = self._translate_texts(to_translate)
+        out: list[NewsCoverageArticle] = []
+        for idx, art in enumerate(articles):
+            updates: dict[str, object] = {}
+            if idx in title_slots:
+                updates["title"] = translated[title_slots[idx]][:500]
+            if idx in desc_slots:
+                updates["description"] = translated[desc_slots[idx]][:1000]
+            out.append(art.model_copy(update=updates) if updates else art)
+        return out
 
     def _feed_articles(self, domain: str) -> list[NewsCoverageArticle]:
         with self._lock:
@@ -705,9 +1019,122 @@ class PublisherNewsScraper:
         """Discover claim-targeted Dawn leads via site-scoped public RSS search."""
         return self.discover_site_leads("dawn.com", claims, limit=limit)
 
-    def discover(self, claims: Sequence[str]) -> list[NewsCoverageArticle]:
+    def discover_pakistani_leads(
+        self, claims: Sequence[str], *, limit: int = 8
+    ) -> list[NewsCoverageArticle]:
+        """Discover claim-targeted Pakistani news leads across major channels."""
+        if not claims:
+            return []
+        raw_terms = extract_surface_query_tokens(claims[0], max_terms=5)
+        q_set = set(tokenize_terms(" ".join(raw_terms)))
+        if len(q_set) < 2:
+            raw_terms = list(dict.fromkeys(tokenize_terms(claims[0])))[:5]
+            q_set = set(raw_terms)
+        if len(q_set) < 2:
+            return []
+        query = " ".join(raw_terms)
+        cache_key = ("__pk_channels__", query)
+        with self._lock:
+            cached = self._site_lead_cache.get(cache_key)
+        if cached and cached[0] > time.monotonic():
+            return list(cached[1])[:limit]
+
+        def fetch_batch(domains: tuple[str, ...]) -> list[NewsCoverageArticle]:
+            site_clause = "+OR+".join(f"site:{dom}" for dom in domains)
+            search_url = (
+                f"{_GOOGLE_SITE_RSS_ENDPOINT}"
+                f"?q={quote_plus(query)}+({site_clause})&hl=en-PK&gl=PK&ceid=PK:en"
+            )
+            try:
+                status, payload = self._get_bytes(search_url, max_bytes=1024 * 1024)
+                if status != 200:
+                    return []
+                return _google_site_rss_articles(
+                    payload,
+                    domains[0],
+                    allowed_domains=set(domains),
+                )
+            except (httpx.HTTPError, ET.ParseError, ValueError):
+                return []
+
+        with ThreadPoolExecutor(max_workers=len(_PAKISTANI_SITE_LEAD_BATCHES)) as pool:
+            batch_results = list(pool.map(fetch_batch, _PAKISTANI_SITE_LEAD_BATCHES))
+
+        parsed: list[NewsCoverageArticle] = [art for batch in batch_results for art in batch]
+        scored_leads: list[tuple[int, float, NewsCoverageArticle]] = []
+        docs = [f"{art.title} {art.description or ''}" for art in parsed]
+        bm25 = compute_bm25_scores(sorted(q_set), docs) if docs else []
+        for idx, art in enumerate(parsed):
+            overlap = len(q_set & set(tokenize_terms(docs[idx])))
+            if overlap >= min(2, len(q_set)):
+                scored_leads.append((overlap, bm25[idx], art))
+        scored_leads.sort(key=lambda row: (row[0], row[1]), reverse=True)
+
+        # Prefer one top lead per Pakistani publisher first to maximize cluster diversity.
+        selected: list[NewsCoverageArticle] = []
+        seen_urls: set[str] = set()
+        seen_heads: set[str] = set()
+        seen_sources: set[str] = set()
+        for _, _, art in scored_leads:
+            ukey = news_story_key(art.url)
+            hkey = _headline_key(art)
+            source_key = (art.source_name or "").casefold()
+            if ukey in seen_urls or (hkey and hkey in seen_heads) or source_key in seen_sources:
+                continue
+            selected.append(art)
+            seen_urls.add(ukey)
+            if hkey:
+                seen_heads.add(hkey)
+            if source_key:
+                seen_sources.add(source_key)
+            if len(selected) >= limit:
+                break
+        if len(selected) < limit:
+            for _, _, art in scored_leads:
+                ukey = news_story_key(art.url)
+                hkey = _headline_key(art)
+                if ukey in seen_urls or (hkey and hkey in seen_heads):
+                    continue
+                selected.append(art)
+                seen_urls.add(ukey)
+                if hkey:
+                    seen_heads.add(hkey)
+                if len(selected) >= limit:
+                    break
+
+        with self._lock:
+            self._site_lead_cache[cache_key] = (
+                time.monotonic() + (300 if selected else 60),
+                selected,
+            )
+        return list(selected)
+
+    def _translate_feed_matches(
+        self, articles: list[NewsCoverageArticle], claims: Sequence[str], original: str
+    ) -> list[NewsCoverageArticle]:
+        """Translate a small shortlist per search, keeping cached feeds in their source language."""
+        if not self._translator_available():
+            return articles
+        query = set(tokenize_terms(" ".join(claims)))
+        native = set(re.findall(r"[\u0600-\u06ff]{3,}", original))
+        matches: list[tuple[int, NewsCoverageArticle]] = []
+        for article in articles:
+            text = f"{article.title} {article.description or ''}"
+            if not contains_urdu_script(text):
+                continue
+            slug = urlsplit(article.url).path.replace("-", " ")
+            terms = set(tokenize_terms(f"{slug} {text}"))
+            overlap = len(query & terms) + len(native.intersection(re.findall(r"\w+", text)))
+            if overlap:
+                matches.append((overlap, article))
+        matches.sort(key=lambda row: row[0], reverse=True)
+        shortlist = [article for _, article in matches[:6]]
+        translated = {a.url: a for a in self._translate_urdu_articles(shortlist)}
+        return [translated.get(a.url, a) for a in articles]
+
+    def discover(self, claims: Sequence[str], *, original: str = "") -> list[NewsCoverageArticle]:
         """Select topical results from first-party listings and publisher leads."""
-        with ThreadPoolExecutor(max_workers=min(10, len(_PUBLISHER_LISTINGS) + 2)) as pool:
+        with ThreadPoolExecutor(max_workers=min(16, len(_PUBLISHER_LISTINGS) + 4)) as pool:
             feed_future = pool.map(self._feed_articles, _PUBLISHER_LISTINGS)
             aj_future = (
                 pool.submit(self.discover_site_leads, "aljazeera.com", claims, limit=3)
@@ -719,10 +1146,14 @@ class PublisherNewsScraper:
                 if claims
                 else None
             )
+            pk_future = (
+                pool.submit(self.discover_pakistani_leads, claims, limit=8) if claims else None
+            )
             articles = [article for feed in feed_future for article in feed]
             site_leads = [
                 *(aj_future.result() if aj_future is not None else ()),
                 *(dawn_future.result() if dawn_future is not None else ()),
+                *(pk_future.result() if pk_future is not None else ()),
             ]
         if claims and site_leads:
             seen_urls = {news_story_key(art.url) for art in articles}
@@ -735,6 +1166,7 @@ class PublisherNewsScraper:
                     seen_urls.add(ukey)
                     if hkey:
                         seen_heads.add(hkey)
+        articles = self._translate_feed_matches(articles, claims, original)
         short_docs = [f"{article.title} {article.description or ''}" for article in articles]
         full_docs = [
             f"{article.title} "
@@ -749,7 +1181,7 @@ class PublisherNewsScraper:
             sorted_query = sorted(query)
             short_bm25 = compute_bm25_scores(sorted_query, short_docs)
             full_bm25 = compute_bm25_scores(sorted_query, full_docs)
-            min_overlap = min(2, len(query))
+            min_overlap = 3 if len(query) >= 6 else min(2, len(query))
             for index in range(len(articles)):
                 short_overlap = len(query.intersection(tokenize_terms(short_docs[index])))
                 if short_overlap >= min_overlap and short_overlap / len(query) >= 0.30:
@@ -759,8 +1191,34 @@ class PublisherNewsScraper:
                     len(query) >= 10 and full_overlap >= 4 and full_overlap / len(query) >= 0.22
                 ):
                     scores[index] = max(scores[index], full_bm25[index])
-        ranked = sorted(range(len(scores)), key=scores.__getitem__, reverse=True)
-        return [articles[index] for index in ranked[:5] if scores[index] > 0]
+        ranked = [
+            index
+            for index in sorted(range(len(scores)), key=scores.__getitem__, reverse=True)
+            if scores[index] > 0
+        ]
+        if not ranked:
+            return []
+
+        # Pick the top match per distinct publisher first so multiple channels can cluster.
+        selected_indices: list[int] = []
+        seen_domains: set[str] = set()
+        for index in ranked:
+            art = articles[index]
+            pub_key = _publisher_domain(art.url) or (art.source_name or art.url).casefold()
+            if pub_key in seen_domains:
+                continue
+            selected_indices.append(index)
+            seen_domains.add(pub_key)
+            if len(selected_indices) >= _MAX_DISCOVERED_ARTICLES:
+                break
+        if len(selected_indices) < _MAX_DISCOVERED_ARTICLES:
+            chosen = set(selected_indices)
+            for index in ranked:
+                if index not in chosen:
+                    selected_indices.append(index)
+                    if len(selected_indices) >= _MAX_DISCOVERED_ARTICLES:
+                        break
+        return [articles[index] for index in selected_indices]
 
     def _robots(self, url: str) -> RobotFileParser | None:
         origin = f"https://{urlsplit(url).hostname}"
@@ -863,10 +1321,14 @@ class PublisherNewsScraper:
             using_feed_fallback = True
 
         chunks = chunk_extract_passages(
-            body_text, max_chars=520, max_chunks=24, overlap_sentences=1
+            body_text, max_chars=520, max_chunks=6 if self._low_memory else 24, overlap_sentences=1
         )
         if not chunks:
             return article, ()
+        if contains_urdu_script(body_text):
+            if not self._translator_available():
+                return article, ()
+            chunks = self._translate_texts(chunks[:12])
         selected = self._rank_chunks(claims, chunks)
         passages = tuple(chunks[index][:1000] for index in selected)
         resolved_source = _PUBLISHERS.get(domain) or article.source_name or domain
@@ -877,10 +1339,16 @@ class PublisherNewsScraper:
                     "description": passages[0],
                 }
             ), passages
+        resolved_title = page.page_title or article.title
+        if page.page_title and contains_urdu_script(page.page_title):
+            if self._translator_available():
+                resolved_title = self._translate_texts([page.page_title])[0]
+            elif not contains_urdu_script(article.title):
+                resolved_title = article.title
         return article.model_copy(
             update={
                 "url": page.final_url[:2048],
-                "title": page.page_title or article.title,
+                "title": resolved_title,
                 "source_name": resolved_source[:255],
                 "author": (page.author or article.author or "")[:255] or None,
                 "published_at": (page.published_at or article.published_at or "")[:64] or None,
@@ -901,7 +1369,7 @@ class PublisherNewsScraper:
         excluded = news_story_key(source_url) if source_url else None
         distinct: dict[str, NewsCoverageArticle] = {}
         discovered_keys = {news_story_key(article.url) for article in discovered}
-        for article in (*discovered[:4], *result.articles):
+        for article in (*discovered[:_MAX_DISCOVERED_ARTICLES], *result.articles):
             key = news_story_key(article.url)
             if key != excluded:
                 distinct.setdefault(key, article)
@@ -909,6 +1377,7 @@ class PublisherNewsScraper:
         direct: list[NewsCoverageArticle] = []
         selected_keys: set[str] = set()
         domain_counts: dict[str, int] = {}
+        direct_limit = 3 if self._low_memory else _MAX_DIRECT_SCRAPE
         # Prioritize curated publisher domains first, then general public HTTPS article URLs.
         prioritized = sorted(
             candidates,
@@ -920,9 +1389,9 @@ class PublisherNewsScraper:
                 direct.append(article)
                 selected_keys.add(news_story_key(article.url))
                 domain_counts[domain] = 1
-            if len(direct) == 4:
+            if len(direct) == direct_limit:
                 break
-        if len(direct) < 4:
+        if len(direct) < direct_limit:
             for article in prioritized:
                 key = news_story_key(article.url)
                 domain = _is_readable_article_url(article.url)
@@ -930,9 +1399,10 @@ class PublisherNewsScraper:
                     direct.append(article)
                     selected_keys.add(key)
                     domain_counts[domain] = domain_counts.get(domain, 0) + 1
-                if len(direct) == 4:
+                if len(direct) == direct_limit:
                     break
-        with ThreadPoolExecutor(max_workers=4) as pool:
+        pool_size = max(4, min(direct_limit, len(direct) or 1))
+        with ThreadPoolExecutor(max_workers=pool_size) as pool:
             scraped = dict(
                 zip(
                     (article.url for article in direct),
@@ -943,7 +1413,7 @@ class PublisherNewsScraper:
         enriched: dict[str, tuple[NewsCoverageArticle, tuple[str, ...], str | None]] = {}
         direct_headlines = {
             headline
-            for article in (*discovered[:4], *result.articles)
+            for article in (*discovered[:_MAX_DISCOVERED_ARTICLES], *result.articles)
             if _is_readable_article_url(article.url)
             if (headline := _headline_key(article))
         }
@@ -965,7 +1435,7 @@ class PublisherNewsScraper:
                     else:
                         label = "Publisher RSS"
                 enriched[key] = (updated, passages, label)
-        selected = sorted(enriched.values(), key=lambda row: not row[1])[:6]
+        selected = sorted(enriched.values(), key=lambda row: not row[1])[:_MAX_ENRICHED_ARTICLES]
         if not selected:
             return result.model_copy(update={"articles": []}), {}, {}
         bodies = sum(bool(passages) for _, passages, _ in selected)

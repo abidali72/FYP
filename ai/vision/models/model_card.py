@@ -9,7 +9,13 @@ from ai.vision.models.errors import VisionModelCardError
 from shared.contracts.base import ContractBaseModel
 
 VisionTask = Literal["manipulation", "deepfake"]
-VisionArchitecture = Literal["torchvision_efficientnet_b0", "torchvision_vit_b_16", "hf_vit"]
+VisionArchitecture = Literal[
+    "torchvision_efficientnet_b0",
+    "torchvision_efficientnet_b2",
+    "torchvision_convnext_tiny",
+    "torchvision_vit_b_16",
+    "hf_vit",
+]
 VisionPolarity = Literal["manipulated", "deepfake", "authentic"]
 
 

@@ -12,11 +12,11 @@ fi
 
 echo "=== Python Ruff Format Check ==="
 "${VENV_PYTHON}" -m ruff format --check --config "${BACKEND_DIR}/pyproject.toml" \
-  "${BACKEND_DIR}/app" "${BACKEND_DIR}/tests" "${REPO_ROOT}/shared" "${REPO_ROOT}/ai" "${REPO_ROOT}/tests"
+  "${BACKEND_DIR}/app" "${BACKEND_DIR}/tests" "${REPO_ROOT}/shared" "${REPO_ROOT}/ai" "${REPO_ROOT}/tests" "${REPO_ROOT}/scripts"
 
 echo "=== Python Ruff Lint Check ==="
 "${VENV_PYTHON}" -m ruff check --config "${BACKEND_DIR}/pyproject.toml" \
-  "${BACKEND_DIR}/app" "${BACKEND_DIR}/tests" "${REPO_ROOT}/shared" "${REPO_ROOT}/ai" "${REPO_ROOT}/tests"
+  "${BACKEND_DIR}/app" "${BACKEND_DIR}/tests" "${REPO_ROOT}/shared" "${REPO_ROOT}/ai" "${REPO_ROOT}/tests" "${REPO_ROOT}/scripts"
 
 echo "=== Backend & Shared Pytest ==="
 (cd "${BACKEND_DIR}" && "${VENV_PYTHON}" -m pytest)

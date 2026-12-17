@@ -99,7 +99,7 @@ class GeolocationService:
                         else ModelRegistry.load(self.config.registry_path)
                     )
                 except RegistryError as exc:
-                    warnings.append(f"registry_error:{exc}")
+                    warnings.append(f"registry_error:{type(exc).__name__}")
                     registry = ModelRegistry(
                         schema_version="1.0",
                         models={},

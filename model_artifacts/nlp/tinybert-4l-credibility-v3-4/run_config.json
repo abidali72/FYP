@@ -1,0 +1,54 @@
+{
+  "task": "credibility",
+  "model_id": "tinybert-4l-credibility-v3-4",
+  "version": "3.4.0",
+  "base_model": "model_artifacts/nlp/tinybert-4l-credibility-v3-3",
+  "dataset": {
+    "loader": "generic",
+    "label_scheme": "FAKENEWSNET_BINARY",
+    "train_path": "datasets\\processed\\credibility_strong_v3_4\\train.tsv",
+    "valid_path": "datasets\\processed\\credibility_strong_v3_4\\valid.tsv",
+    "test_path": "datasets\\processed\\credibility_strong_v3_4\\test.tsv",
+    "data_dir": null,
+    "text_field": "text",
+    "label_field": "label",
+    "split_field": "split",
+    "id_field": "id",
+    "source_dataset": "credibility_strong_v3_4",
+    "hash_split_seed": 42
+  },
+  "labels": [
+    "reliable",
+    "fake"
+  ],
+  "label_polarity": {
+    "reliable": "reliable",
+    "fake": "fake"
+  },
+  "label_slant": null,
+  "biased_label": null,
+  "max_length": 192,
+  "batch_size": 32,
+  "eval_batch_size": 64,
+  "epochs": 3,
+  "learning_rate": 0.000015,
+  "weight_decay": 0.01,
+  "warmup_ratio": 0.1,
+  "grad_clip": 1.0,
+  "label_smoothing": 0.02,
+  "gradient_accumulation_steps": 1,
+  "use_amp": false,
+  "freeze_encoder_layers": 0,
+  "seed": 42,
+  "class_weighting": true,
+  "early_stopping_patience": 2,
+  "device": "cpu",
+  "output_dir": null,
+  "max_train_examples": null,
+  "license": "Research-only combined corpus (LIAR + LIAR2 Apache-2.0 + GonzaloA/fake_news); Apache-2.0 base (TinyBERT_General_4L_312D)",
+  "training_datasets": [
+    "LIAR high-confidence subset (true, mostly-true, false, pants-fire)",
+    "chengxuphd/liar2 (Apache-2.0, balanced + bidirectionally style-debiased)",
+    "GonzaloA/fake_news (full articles, 16-44w & 45-95w crops, bidirectionally style-debiased)"
+  ]
+}

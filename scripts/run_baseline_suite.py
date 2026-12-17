@@ -15,7 +15,12 @@ import numpy as np
 from app.core.config import Settings
 from app.dependencies.services import get_sentence_embedder, get_vision_service
 from app.services.event_clustering import cluster_events
-from app.services.rag_retrieval import classify_stance, tokenize_terms
+from app.services.rag_retrieval import (
+    _has_explicit_negation_cue,
+    apply_factual_stance_guards,
+    classify_stance,
+    tokenize_terms,
+)
 
 from ai.base.registry import ModelRegistry
 from ai.geolocation.evaluation.metrics import compute_geoparsing_metrics
@@ -39,7 +44,9 @@ from ai.ocr.evaluation.metrics import (
     word_error_rate,
 )
 from ai.ocr.inference.service import OCRService
-from ai.vision.evaluation.metrics import classification_report as vis_classification_report
+from ai.vision.evaluation.metrics import (
+    classification_report as vis_classification_report,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 BM_ROOT = REPO_ROOT / "datasets" / "benchmarks"
@@ -58,12 +65,14 @@ def eval_ir_suite() -> dict[str, Any]:
         max_queries: int = 200,
     ) -> dict[str, Any]:
         corpus = [
-            json.loads(l) for l in corpus_path.read_text(encoding="utf-8").splitlines() if l.strip()
+            json.loads(line)
+            for line in corpus_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
         ]
         queries = [
-            json.loads(l)
-            for l in queries_path.read_text(encoding="utf-8").splitlines()
-            if l.strip()
+            json.loads(line)
+            for line in queries_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
         ]
         queries = [q for q in queries if q["query_id"] in qrels_map][:max_queries]
 
@@ -106,7 +115,10 @@ def eval_ir_suite() -> dict[str, Any]:
             d_vecs = npz["d_vecs"]
             q_vecs = npz["q_vecs"]
         else:
-            print(f"    IR embedding {len(doc_texts)} docs + {len(queries)} queries...", flush=True)
+            print(
+                f"    IR embedding {len(doc_texts)} docs + {len(queries)} queries...",
+                flush=True,
+            )
             d_vecs = (
                 np.asarray(embedder.embed_texts(doc_texts), dtype=np.float32)
                 if embedder.is_available()
@@ -152,7 +164,8 @@ def eval_ir_suite() -> dict[str, Any]:
                     bm_rank = {
                         idx: rank
                         for rank, idx in enumerate(
-                            sorted(range(n_docs), key=lambda i: bm25[i], reverse=True)[:60], 1
+                            sorted(range(n_docs), key=lambda i: bm25[i], reverse=True)[:60],
+                            1,
                         )
                     }
                     sims = d_vecs @ q_vecs[qi]
@@ -190,14 +203,18 @@ def eval_ir_suite() -> dict[str, Any]:
                 "mrr@10": round(sum(mrrs) / len(mrrs), 4),
                 "ndcg@10": round(sum(ndcg10s) / len(ndcg10s), 4),
             }
-        return {"corpus_size": len(corpus), "embed_seconds": round(embed_s, 2), "modes": results}
+        return {
+            "corpus_size": len(corpus),
+            "embed_seconds": round(embed_s, 2),
+            "modes": results,
+        }
 
     out: dict[str, Any] = {}
     av_dir = BM_ROOT / "averitec_splits"
     av_q_raw = [
-        json.loads(l)
-        for l in (av_dir / "averitec_ir_queries.jsonl").read_text(encoding="utf-8").splitlines()
-        if l.strip()
+        json.loads(line)
+        for line in (av_dir / "averitec_ir_queries.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
     ]
     av_held = [q for q in av_q_raw if q["split"] == "heldout"]
     av_qrels = {q["query_id"]: set(q["gold_doc_ids"]) for q in av_held}
@@ -214,9 +231,9 @@ def eval_ir_suite() -> dict[str, Any]:
     sf_dir = BM_ROOT / "retrieval_scifact"
     if (sf_dir / "corpus.jsonl").is_file() and (sf_dir / "test_qrels.jsonl").is_file():
         sf_qrels: dict[str, set[str]] = defaultdict(set)
-        for l in (sf_dir / "test_qrels.jsonl").read_text(encoding="utf-8").splitlines():
-            if l.strip():
-                r = json.loads(l)
+        for line in (sf_dir / "test_qrels.jsonl").read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                r = json.loads(line)
                 if r["score"] > 0:
                     sf_qrels[r["query_id"]].add(r["doc_id"])
         out["scifact_test"] = _run_ir(
@@ -226,35 +243,68 @@ def eval_ir_suite() -> dict[str, Any]:
 
 
 def eval_nli_stress() -> dict[str, Any]:
-    """Benchmark heuristic classify_stance vs baseline NLI (nli-deberta-v3-xsmall) on NLI stress test."""
+    """Benchmark heuristic classify_stance vs baseline NLI on the NLI stress test."""
     rows = [
-        json.loads(l)
-        for l in (BM_ROOT / "nli_stress/nli_stress_test.jsonl")
+        json.loads(line)
+        for line in (BM_ROOT / "nli_stress/nli_stress_test.jsonl")
         .read_text(encoding="utf-8")
         .splitlines()
-        if l.strip()
+        if line.strip()
     ]
     labels = ["corroborating", "contradicting", "related"]
 
     nli = TransformersNLIStanceClassifier(
-        model_dir=REPO_ROOT / "model_artifacts/nlp/nli-stance-verifier", device="cpu", batch_size=16
+        model_dir=REPO_ROOT / "model_artifacts/nlp/nli-stance-verifier",
+        device="cpu",
+        batch_size=16,
     )
     t0 = time.perf_counter()
     nli_preds = nli.predict_stance_batch([(r["passage"], r["claim"]) for r in rows])
     nli_ms = ((time.perf_counter() - t0) * 1000.0) / max(1, len(rows))
 
+    nli_base = TransformersNLIStanceClassifier(
+        model_dir=REPO_ROOT / "model_artifacts/nlp/nli-stance-verifier-base",
+        device="cpu",
+        batch_size=16,
+    )
+    nli_base_preds = nli_base.predict_stance_batch([(r["passage"], r["claim"]) for r in rows])
+
     heur_preds = [classify_stance(r["claim"], r["passage"], source_type="news") for r in rows]
+    guarded_heur_preds = [
+        apply_factual_stance_guards(
+            r["claim"],
+            r["passage"],
+            title=r["passage"],
+            stance=pred,
+            has_explicit_refute=_has_explicit_negation_cue(r["claim"], r["passage"], r["passage"]),
+        )
+        for r, pred in zip(rows, heur_preds, strict=True)
+    ]
+    guarded_base_preds = [
+        apply_factual_stance_guards(
+            r["claim"],
+            r["passage"],
+            title=r["passage"],
+            stance=pred.stance,
+            entailment=pred.entailment,
+            contradiction=pred.contradiction,
+            has_explicit_refute=_has_explicit_negation_cue(r["claim"], r["passage"], r["passage"]),
+        )
+        for r, pred in zip(rows, nli_base_preds, strict=True)
+    ]
 
     out: dict[str, Any] = {"total": len(rows), "xsmall_ms_per_pair": round(nli_ms, 2)}
     for name, pred_list in [
         ("heuristic_classify_stance", heur_preds),
+        ("guarded_heuristic", guarded_heur_preds),
         ("nli_deberta_v3_xsmall", [p.stance for p in nli_preds]),
+        ("guarded_nli_deberta_v3_base", guarded_base_preds),
     ]:
         yt = [labels.index(r["gold_stance"]) for r in rows]
         yp = [labels.index(p) for p in pred_list]
         rep = classification_report(yt, yp, labels)
         by_cat: dict[str, dict[str, int]] = defaultdict(lambda: {"ok": 0, "n": 0})
-        for r, p in zip(rows, pred_list):
+        for r, p in zip(rows, pred_list, strict=True):
             by_cat[r["category"]]["n"] += 1
             if p == r["gold_stance"]:
                 by_cat[r["category"]]["ok"] += 1
@@ -287,15 +337,15 @@ def _clustering_metrics(gold_ids: list[str], pred_groups: list[int | None]) -> d
     # B-cubed
     g_map: dict[str, set[int]] = defaultdict(set)
     c_map: dict[str, set[int]] = defaultdict(set)
-    for i, (g, c) in enumerate(zip(gold_ids, assigned)):
+    for i, (g, c) in enumerate(zip(gold_ids, assigned, strict=True)):
         g_map[g].add(i)
         c_map[c].add(i)
-    b3_p = sum(len(g_map[g] & c_map[c]) / len(c_map[c]) for g, c in zip(gold_ids, assigned)) / len(
-        gold_ids
-    )
-    b3_r = sum(len(g_map[g] & c_map[c]) / len(g_map[g]) for g, c in zip(gold_ids, assigned)) / len(
-        gold_ids
-    )
+    b3_p = sum(
+        len(g_map[g] & c_map[c]) / len(c_map[c]) for g, c in zip(gold_ids, assigned, strict=True)
+    ) / len(gold_ids)
+    b3_r = sum(
+        len(g_map[g] & c_map[c]) / len(g_map[g]) for g, c in zip(gold_ids, assigned, strict=True)
+    ) / len(gold_ids)
     b3_f1 = (2 * b3_p * b3_r / (b3_p + b3_r)) if (b3_p + b3_r) else 0.0
 
     neg_pairs = sum(
@@ -354,7 +404,7 @@ def eval_nlp_liar2() -> dict[str, Any]:
         yp = [0 if p[0] >= p[1] else 1 for p in probs]
         margins = [abs(p[0] - p[1]) for p in probs]
         rep = classification_report(yt, yp, clf.card.labels)
-        sel = selective_metrics(margins, [a == b for a, b in zip(yt, yp)], 0.50)
+        sel = selective_metrics(margins, [a == b for a, b in zip(yt, yp, strict=True)], 0.50)
         out[ckpt] = {
             "temperature": clf.card.temperature,
             "accuracy": rep["accuracy"],
@@ -377,7 +427,7 @@ def maximum_calibration_error(
     y_true: list[int], probs: list[list[float]], n_bins: int = 10
 ) -> float:
     bins: list[list[tuple[float, int]]] = [[] for _ in range(n_bins)]
-    for yt, pr in zip(y_true, probs):
+    for yt, pr in zip(y_true, probs, strict=True):
         pred = int(max(range(len(pr)), key=lambda i: pr[i]))
         conf = float(pr[pred])
         idx = min(n_bins - 1, int(conf * n_bins))
@@ -422,17 +472,17 @@ def eval_geolocation() -> dict[str, Any]:
                     exif_conflict_hits += 1
             for req_ref in doc.get("ambiguous_refused", []):
                 refusal_total += 1
-                if not any(req_ref.lower() in l.resolved_name.lower() for l in res.locations):
+                if not any(req_ref.lower() in loc.resolved_name.lower() for loc in res.locations):
                     refusal_ok += 1
             for exp in doc.get("expected", []):
                 country_total += 1
                 gold_coords.append((exp["lat"], exp["lon"]))
                 match = next(
                     (
-                        l
-                        for l in res.locations
-                        if exp["name"].lower() in l.resolved_name.lower()
-                        or geodesic_distance_km(l.latitude, l.longitude, exp["lat"], exp["lon"])
+                        loc
+                        for loc in res.locations
+                        if exp["name"].lower() in loc.resolved_name.lower()
+                        or geodesic_distance_km(loc.latitude, loc.longitude, exp["lat"], exp["lon"])
                         <= 150.0
                     ),
                     res.locations[0] if res.locations else None,

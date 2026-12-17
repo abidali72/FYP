@@ -1,5 +1,9 @@
 """Health, liveness, readiness, and database connectivity service."""
 
+from pathlib import Path
+
+from ai.base.fetch import verify_entry_weights
+from ai.base.registry import REQUIRED_RELEASE_ROLES, ModelRegistry
 from app.core.config import Settings
 from app.db.session import DatabaseHealthStatus
 from app.repositories.base import HealthRepositoryProtocol
@@ -12,6 +16,37 @@ from app.schemas.health import (
 )
 from app.utils.datetime import utc_now
 
+ModelSnapshot = dict[Path, tuple[int, int]]
+
+
+def _stamp(path: Path) -> tuple[int, int]:
+    stat = path.stat()
+    return stat.st_size, stat.st_mtime_ns
+
+
+def check_release_inference(settings: Settings) -> ModelSnapshot:
+    """Verify required assets and run local inference once per deployment."""
+    from app.dependencies.services import get_nlp_service, get_vision_service
+
+    path = settings.resolve_repo_path(settings.model_registry_path)
+    snapshot = {path: _stamp(path)}
+    registry = ModelRegistry.load(path)
+    registry.require_release_models()
+    for role in REQUIRED_RELEASE_ROLES:
+        weights = verify_entry_weights(registry, role)
+        snapshot[weights] = _stamp(weights)
+    result = get_nlp_service(settings).analyze(
+        user_text=(
+            "The local council published an annual report after officials completed "
+            "the scheduled review of the community park project earlier this week."
+        ),
+        ocr_text=None,
+    )
+    if result.credibility is None or result.verdict is None:
+        raise RuntimeError("Credibility prediction unavailable")
+    get_vision_service(settings).check_inference()
+    return snapshot
+
 
 class HealthService:
     """Application service assembling health, liveness, readiness, and DB probes."""
@@ -20,9 +55,11 @@ class HealthService:
         self,
         settings: Settings,
         health_repository: HealthRepositoryProtocol,
+        snapshot: ModelSnapshot | None = None,
     ) -> None:
         self.settings = settings
         self.health_repository = health_repository
+        self.snapshot = snapshot
 
     def _probe_db_health(self) -> DatabaseHealthStatus:
         probe_fn = getattr(self.health_repository, "check_database_health", None)
@@ -70,13 +107,24 @@ class HealthService:
         """Probe PostgreSQL and model registry status to report readiness."""
         db_status = self._probe_db_health()
         registry = self.health_repository.check_model_registry()
-        overall = "ready" if (db_status.connected and registry.status == "loaded") else "degraded"
+        inference = "unchecked"
+        if self.settings.release_mode:
+            inference = "unavailable"
+            try:
+                if self.snapshot and all(
+                    _stamp(path) == stamp for path, stamp in self.snapshot.items()
+                ):
+                    inference = "ready"
+            except OSError:
+                pass
+        ready = db_status.connected and registry.status == "loaded" and inference != "unavailable"
         return ReadinessResponse(
-            status=overall,
+            status="ready" if ready else "degraded",
             checks=ReadinessChecks(
                 database="connected" if db_status.connected else "unavailable",
                 database_latency_ms=db_status.latency_ms,
                 model_registry=registry.status,
+                inference=inference,
             ),
             models_registered=registry.models_registered,
             registered_roles=list(registry.registered_roles),

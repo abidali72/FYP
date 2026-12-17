@@ -42,6 +42,16 @@ def _render_markdown(report: dict[str, Any]) -> str:
             f"{report['video_top_k_mean']['macro_f1']} "
             f"(ROC-AUC: {report['video_top_k_mean']['roc_auc']})"
         )
+    per_class = (report.get("raw_metrics") or {}).get("per_class") or {}
+    if per_class:
+        lines.append("")
+        lines.append("| Class | Precision | Recall | F1 | Support |")
+        lines.append("| :--- | ---: | ---: | ---: | ---: |")
+        for cls_name, stats in per_class.items():
+            lines.append(
+                f"| `{cls_name}` | {stats.get('precision')} | {stats.get('recall')} "
+                f"| {stats.get('f1')} | {stats.get('support')} |"
+            )
     return "\n".join(lines) + "\n"
 
 

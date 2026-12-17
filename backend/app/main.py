@@ -49,6 +49,10 @@ logger = get_logger(__name__)
 async def lifespan(application: FastAPI) -> AsyncIterator[None]:
     """Configure structured logging on startup without requiring AI models or DB."""
     active_settings: Settings = getattr(application.state, "settings", get_settings())
+    # Prepare relationships once, outside the first user's analysis deadline.
+    from app.db.models import Base
+
+    Base.registry.configure()
     configure_logging(
         level=active_settings.log_level,
         log_format=active_settings.log_format,
@@ -87,13 +91,28 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
                 if active_settings.nlp_model_weights_url is not None
                 else None
             ),
-            strict=active_settings.app_env == "production",
+            strict=active_settings.release_mode,
+            release=active_settings.release_mode,
         )
     elif active_settings.verify_model_checksums_on_startup:
         from ai.base.fetch import verify_present_models
         from ai.base.registry import ModelRegistry
 
         await asyncio.to_thread(verify_present_models, ModelRegistry.load(reg_path))
+
+    application.state.inference_snapshot = None
+    if active_settings.release_mode:
+        from app.services.health_service import check_release_inference
+
+        try:
+            application.state.inference_snapshot = await asyncio.to_thread(
+                check_release_inference, active_settings
+            )
+        except Exception as exc:
+            logger.error(
+                "Required inference check failed. Readiness will remain degraded.",
+                extra={"error_type": type(exc).__name__},
+            )
 
     if active_settings.warmup_on_startup and "pytest" not in sys.modules:
         from threading import Thread

@@ -16,7 +16,8 @@ Write-Host "=== Python Ruff Format Check ==="
     (Join-Path $RepoRoot "backend\tests") `
     (Join-Path $RepoRoot "shared") `
     (Join-Path $RepoRoot "ai") `
-    (Join-Path $RepoRoot "tests")
+    (Join-Path $RepoRoot "tests") `
+    (Join-Path $RepoRoot "scripts")
 if ($LASTEXITCODE -ne 0) { throw "Ruff format check failed" }
 
 Write-Host "=== Python Ruff Lint Check ==="
@@ -25,7 +26,8 @@ Write-Host "=== Python Ruff Lint Check ==="
     (Join-Path $RepoRoot "backend\tests") `
     (Join-Path $RepoRoot "shared") `
     (Join-Path $RepoRoot "ai") `
-    (Join-Path $RepoRoot "tests")
+    (Join-Path $RepoRoot "tests") `
+    (Join-Path $RepoRoot "scripts")
 if ($LASTEXITCODE -ne 0) { throw "Ruff lint check failed" }
 
 Write-Host "=== Backend & Shared Pytest ==="

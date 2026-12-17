@@ -1,4 +1,4 @@
-import { ChevronDown, SlidersHorizontal } from "lucide-react";
+import { ChevronDown, ShieldCheck, SlidersHorizontal } from "lucide-react";
 import type { FormEventHandler, ReactNode } from "react";
 
 export function AnalysisComposer({
@@ -9,12 +9,26 @@ export function AnalysisComposer({
   onSubmit: FormEventHandler<HTMLFormElement>;
 }) {
   return (
-    <form
-      className="mx-auto w-full max-w-3xl space-y-5 rounded-b-2xl border-x border-b border-border-subtle bg-surface px-4 pb-5 pt-6 shadow-sm sm:px-6"
-      onSubmit={onSubmit}
-    >
-      {children}
-    </form>
+    <div className="aw-composer">
+      <form className="aw-form space-y-5" onSubmit={onSubmit}>
+        {children}
+      </form>
+      <details className="aw-privacy">
+        <summary>
+          <ShieldCheck size={16} aria-hidden="true" />
+          Use public material only.
+          <span>
+            How data is used <ChevronDown size={14} />
+          </span>
+        </summary>
+        <p>
+          Reports can store submitted text, extracted text and location data.
+          When live lookups are enabled, external providers can receive text
+          excerpts and place names. Analyzing a URL contacts the publisher. You
+          can delete saved reports from History.
+        </p>
+      </details>
+    </div>
   );
 }
 

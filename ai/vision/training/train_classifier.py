@@ -4,6 +4,7 @@ import argparse
 import json
 import random
 from collections import Counter
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -53,6 +54,10 @@ def _encode_batch(
                 rgb,
                 rng=rng,
                 jpeg_quality_range=config.jpeg_aug_quality_range,
+                scale_crop_prob=config.scale_crop_aug_prob,
+                webp_prob=config.webp_aug_prob,
+                grayscale_prob=config.grayscale_aug_prob,
+                color_jitter_prob=config.color_jitter_aug_prob,
             )
             for rgb in rgb_list
         ]
@@ -90,6 +95,56 @@ def _save_checkpoint(
 
     state_dict = {k: v.detach().cpu().contiguous() for k, v in model.state_dict().items()}
     save_file(state_dict, str(target_dir / "model.safetensors"))
+
+
+def _compute_validation_metrics(
+    val_report: dict[str, Any],
+    config: VisionTrainingConfig,
+) -> tuple[float, float, float, float]:
+    """Return (macro_f1, authentic_recall, positive_recall, selection_score)."""
+    macro_f1 = float(val_report.get("macro_f1", 0.0))
+    per_class = val_report.get("per_class") or {}
+    auth_recalls = [
+        float(per_class[lbl]["recall"])
+        for lbl, pol in config.label_polarity.items()
+        if pol == "authentic" and lbl in per_class
+    ]
+    pos_recalls = [
+        float(per_class[lbl]["recall"])
+        for lbl, pol in config.label_polarity.items()
+        if pol != "authentic" and lbl in per_class
+    ]
+    auth_recall = float(np.mean(auth_recalls)) if auth_recalls else macro_f1
+    pos_recall = float(np.mean(pos_recalls)) if pos_recalls else macro_f1
+    if config.selection_metric == "balanced_fpr_f1":
+        denom = macro_f1 + auth_recall
+        score = (2.0 * macro_f1 * auth_recall / denom) if denom > 0.0 else 0.0
+    else:
+        score = macro_f1
+    return macro_f1, auth_recall, pos_recall, score
+
+
+def _build_cosine_scheduler(
+    optimizer: Any,
+    *,
+    total_steps: int,
+    warmup_ratio: float,
+    torch_mod: Any,
+) -> Any:
+    """Create a linear-warmup cosine-annealing LR scheduler clamped safely at 5% min LR."""
+    import math
+
+    steps = max(1, total_steps)
+    warmup_steps = min(steps - 1, max(0, int(round(steps * warmup_ratio))))
+
+    def _lr_lambda(step: int) -> float:
+        if warmup_steps > 0 and step < warmup_steps:
+            return float(step + 1) / float(warmup_steps)
+        progress = float(step - warmup_steps) / float(max(1, steps - warmup_steps))
+        cosine = 0.5 * (1.0 + math.cos(math.pi * min(1.0, max(0.0, progress))))
+        return 0.05 + 0.95 * cosine
+
+    return torch_mod.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=_lr_lambda)
 
 
 def _evaluate_valid(
@@ -193,18 +248,42 @@ def train_vision_from_config(
         ]
         weights_tensor = torch.tensor(weights, dtype=torch.float32, device=device)
 
-    criterion = torch.nn.CrossEntropyLoss(weight=weights_tensor)
+    criterion = torch.nn.CrossEntropyLoss(
+        weight=weights_tensor,
+        label_smoothing=config.label_smoothing,
+    )
     optimizer = torch.optim.AdamW(
         model.parameters(),
         lr=config.learning_rate,
         weight_decay=config.weight_decay,
+    )
+    amp_enabled = device == "cuda"
+    amp_dtype = (
+        torch.bfloat16 if (amp_enabled and torch.cuda.is_bf16_supported()) else torch.float16
+    )
+    scaler = (
+        torch.amp.GradScaler("cuda", enabled=True)
+        if (amp_enabled and amp_dtype == torch.float16)
+        else None
     )
 
     target_dir = (output_dir if output_dir is not None else config.resolved_output_dir()).resolve()
     target_dir.mkdir(parents=True, exist_ok=True)
 
     num_epochs = epochs if epochs is not None else config.epochs
+    steps_per_epoch = max(1, (len(train_samples) + config.batch_size - 1) // config.batch_size)
+    scheduler = (
+        _build_cosine_scheduler(
+            optimizer,
+            total_steps=steps_per_epoch * num_epochs,
+            warmup_ratio=config.warmup_ratio,
+            torch_mod=torch,
+        )
+        if config.lr_scheduler == "cosine"
+        else None
+    )
     rng = random.Random(config.seed)
+    best_selection_score = -1.0
     best_macro_f1 = -1.0
     no_improve = 0
     epoch_history: list[dict[str, Any]] = []
@@ -232,11 +311,32 @@ def train_vision_from_config(
                 device=device,
             )
             optimizer.zero_grad()
-            logits = _forward_logits(model, batch_inputs, config.architecture)
-            loss = criterion(logits, targets)
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), config.grad_clip)
-            optimizer.step()
+            amp_ctx = torch.amp.autocast("cuda", dtype=amp_dtype) if amp_enabled else nullcontext()
+            with amp_ctx:
+                logits = _forward_logits(model, batch_inputs, config.architecture)
+                loss = criterion(logits, targets)
+            if not torch.isfinite(loss).item():
+                print(
+                    f"WARNING: non-finite loss at epoch {epoch_idx} batch {batches_run + 1}; "
+                    "skipping batch.",
+                    flush=True,
+                )
+                continue
+            if scaler is not None:
+                prev_scale = scaler.get_scale()
+                scaler.scale(loss).backward()
+                scaler.unscale_(optimizer)
+                torch.nn.utils.clip_grad_norm_(model.parameters(), config.grad_clip)
+                scaler.step(optimizer)
+                scaler.update()
+                if scheduler is not None and scaler.get_scale() >= prev_scale:
+                    scheduler.step()
+            else:
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(model.parameters(), config.grad_clip)
+                optimizer.step()
+                if scheduler is not None:
+                    scheduler.step()
 
             total_loss += float(loss.detach().cpu().item())
             batches_run += 1
@@ -251,17 +351,34 @@ def train_vision_from_config(
             device,
             torch,
         )
-        val_macro_f1 = float(val_report.get("macro_f1", 0.0))
+        val_macro_f1, auth_recall, pos_recall, selection_score = _compute_validation_metrics(
+            val_report,
+            config,
+        )
+        auth_fpr = round(max(0.0, 1.0 - auth_recall), 6)
         epoch_history.append(
             {
                 "epoch": epoch_idx,
                 "train_loss": avg_loss,
                 "valid_accuracy": val_report.get("accuracy", 0.0),
                 "valid_macro_f1": val_macro_f1,
+                "valid_authentic_recall": round(auth_recall, 6),
+                "valid_positive_recall": round(pos_recall, 6),
+                "valid_authentic_fpr": auth_fpr,
+                "selection_score": round(selection_score, 6),
             }
         )
+        print(
+            f"Epoch {epoch_idx}/{num_epochs}: train_loss={avg_loss:.4f} "
+            f"valid_acc={val_report.get('accuracy', 0.0):.4f} "
+            f"valid_macro_f1={val_macro_f1:.4f} "
+            f"auth_r={auth_recall:.4f} (fpr={auth_fpr:.4f}) "
+            f"pos_r={pos_recall:.4f}",
+            flush=True,
+        )
 
-        if not valid_samples or val_macro_f1 > best_macro_f1:
+        if not valid_samples or selection_score > best_selection_score:
+            best_selection_score = selection_score
             best_macro_f1 = val_macro_f1
             no_improve = 0
             _save_checkpoint(

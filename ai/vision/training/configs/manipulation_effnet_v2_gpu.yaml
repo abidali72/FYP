@@ -1,0 +1,42 @@
+# GPU/Colab manipulation & AI-synthesis detector on EfficientNet-B0.
+# Trained on streamed Tigger-jpeg (Apache-2.0) + CIFAKE (MIT, non-eval offsets),
+# with symmetric JPEG/resize augmentation to suppress benign compression false positives.
+
+task: manipulation
+architecture: torchvision_efficientnet_b0
+model_id: efficientnet-b0-manipulation-v2-gpu
+version: "2.0.0"
+base_model: torchvision/efficientnet_b0
+pretrained_backbone: true
+
+dataset:
+  manifest_path: datasets/processed/vision_manipulation_gpu/manifest.jsonl
+  require_disjoint_groups: true
+
+labels:
+  - authentic
+  - manipulated
+
+label_polarity:
+  authentic: authentic
+  manipulated: manipulated
+
+input_size: 224
+batch_size: 32
+eval_batch_size: 64
+epochs: 8
+learning_rate: 2.0e-4
+weight_decay: 0.01
+grad_clip: 1.0
+jpeg_aug_quality_range:
+  - 35
+  - 95
+seed: 42
+class_weighting: true
+early_stopping_patience: 3
+device: auto
+
+license: "BSD-3-Clause (torchvision EfficientNet-B0); Apache-2.0 (Tigger-jpeg) + MIT (CIFAKE)"
+training_datasets:
+  - "Tigger-jpeg/ai-generated-images-classifier train split (Apache-2.0)"
+  - "yanbax/CIFAKE_autotrain_compatible non-eval train subset (MIT)"

@@ -47,14 +47,35 @@ _IGNORED_IMAGE_HINTS = (
 )
 _USER_AGENT = "sentilliQ-URLAnalyzer/1.0 (+https://github.com/boy53/sentilliQ)"
 _ARTICLE_CONTAINERS = {
+    "24newshd.tv": {"entry-content", "tt-post-description"},
+    "92newshd.tv": {"single-body-content", "entry-content"},
+    "aaj.tv": {"story__content"},
     "aljazeera.com": {"wysiwyg", "article__body"},
     "arabnews.com": {"field-items", "article-body"},
+    "arynews.tv": {"main-content"},
+    "bolnews.com": {"bn-article-body"},
+    "brecorder.com": {"story__content"},
     "breitbart.com": {"entry-content"},
+    "dailytimes.com.pk": {"entry-content"},
     "dawn.com": {"story__content"},
+    "dawnnews.tv": {"story__content"},
+    "dunyanews.tv": {"article__data"},
+    "english.aaj.tv": {"story__content"},
+    "express.pk": {"storypage", "story-box-section"},
     "foxnews.com": {"article-body"},
+    "geo.tv": {"story-area", "content-area"},
+    "humnews.pk": {"story__content", "hum-story-body"},
+    "jang.com.pk": {"detail-content", "printcontentarea"},
     "middleeasteye.net": {"article-body", "field--name-body"},
+    "nation.com.pk": {"jeg_inner_content", "content-inner"},
+    "pakistantoday.com.pk": {"article-prose"},
+    "propakistani.pk": {"entry-content", "the-post-content"},
+    "suchtv.pk": {"itemfulltext", "itembody"},
     "theguardian.com": {"article-body-commercial-selector", "content__article-body"},
+    "thenews.com.pk": {"detail-content", "story-detail"},
     "time.com": {"article-body", "article-content"},
+    "tribune.com.pk": {"storypage", "story-content"},
+    "urdupoint.com": {"en-story__body"},
 }
 _BOILERPLATE_CLASSES = frozenset(
     {

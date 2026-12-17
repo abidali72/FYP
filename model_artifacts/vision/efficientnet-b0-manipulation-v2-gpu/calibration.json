@@ -1,0 +1,11 @@
+{
+  "model_id": "efficientnet-b0-manipulation-v2-gpu",
+  "split": "valid",
+  "samples": 382,
+  "best_temperature": 1.2,
+  "nll_before": 0.080785,
+  "nll_after": 0.078977,
+  "ece_before": 0.015197,
+  "ece_after": 0.017922,
+  "calibrated_at": "2026-12-13T15:23:10.063868+00:00"
+}

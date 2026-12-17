@@ -9,6 +9,10 @@ RUN npm ci
 COPY frontend/ ./
 RUN npm run build
 
+FROM caddy:2-alpine AS production
+COPY docker/Caddyfile /etc/caddy/Caddyfile
+COPY --from=build /build/dist /srv
+
 FROM nginx:1.27-alpine
 COPY docker/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /build/dist /usr/share/nginx/html

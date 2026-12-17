@@ -27,6 +27,8 @@ from app.db.session import session_scope
 from app.dependencies.access import AccountIDDep
 from app.dependencies.settings import SettingsDep
 from app.services.accounts import access_denied, require_manager, workspace_not_found
+from app.services.ingestion import ingest_workspace_sources, register_pakistani_sources
+from app.services.news_scraper import PAKISTANI_NEWS_CHANNELS
 from app.services.url_fetcher import validate_and_normalize_url
 from app.utils.datetime import utc_now
 from shared.contracts.enums import ErrorCode
@@ -80,6 +82,20 @@ class SourceStatus(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     enabled: bool
+
+
+class PakistaniSourcesSeedResult(BaseModel):
+    added_count: int
+    total_curated: int
+    sources: list[FeedSource]
+
+
+class FeedPollResult(BaseModel):
+    polled_sources: int
+    succeeded_sources: int
+    failed_sources: int
+    reports_added: int
+    reports_updated: int
 
 
 class EventStatus(BaseModel):
@@ -367,6 +383,65 @@ def register_source(
             target_id=source.id,
         )
         return FeedSource.model_validate(source)
+
+
+@router.post("/sources/pakistan", response_model=PakistaniSourcesSeedResult)
+def register_pakistani_feeds(
+    workspace_id: UUID, account_id: AccountIDDep, settings: SettingsDep
+) -> PakistaniSourcesSeedResult:
+    """Idempotently register all curated Pakistani news channel feeds in this workspace."""
+    curated_total = sum(
+        1
+        for channel in PAKISTANI_NEWS_CHANNELS
+        if channel.listing_urls and channel.language == "en"
+    )
+    with session_scope(settings) as db:
+        require_manager(db, workspace_id, account_id)
+        added = register_pakistani_sources(db, workspace_id)
+        if added:
+            audit(
+                db,
+                "source.pakistani_pack_registered",
+                actor_id=account_id,
+                workspace_id=workspace_id,
+                target_id=workspace_id,
+            )
+        return PakistaniSourcesSeedResult(
+            added_count=len(added),
+            total_curated=curated_total,
+            sources=[FeedSource.model_validate(source) for source in added],
+        )
+
+
+@router.post("/poll", response_model=FeedPollResult)
+def poll_workspace_feeds(
+    workspace_id: UUID, account_id: AccountIDDep, settings: SettingsDep
+) -> FeedPollResult:
+    """Poll active feeds in this workspace on demand so event desk stays current."""
+    from app.dependencies import services as service_deps
+
+    with session_scope(settings) as db:
+        require_manager(db, workspace_id, account_id)
+
+    cached_emb = getattr(service_deps, "_cached_sentence_embedder", None)
+    sentence_embedder = cached_emb[1] if isinstance(cached_emb, tuple) else None
+    result = ingest_workspace_sources(
+        settings,
+        workspace_id,
+        max_sources=10,
+        force_due=True,
+        sentence_embedder=sentence_embedder,
+    )
+    if result["polled_sources"] > 0:
+        with session_scope(settings) as db:
+            audit(
+                db,
+                "source.polled",
+                actor_id=account_id,
+                workspace_id=workspace_id,
+                target_id=workspace_id,
+            )
+    return FeedPollResult(**result)
 
 
 @router.patch("/sources/{source_id}", response_model=FeedSource)

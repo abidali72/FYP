@@ -1,14 +1,20 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { PageHeader } from "../components/common/PageHeader";
 import {
-  Button,
-  Card,
-  CardContent,
-  CardHeader,
-  CardTitle,
-  ErrorAlert,
-  LoadingState,
-} from "../components/ui";
+  ArrowRight,
+  Check,
+  Copy,
+  Eye,
+  EyeOff,
+  Layers,
+  LockKeyhole,
+  LogOut,
+  Mail,
+  Plus,
+  UsersRound,
+} from "lucide-react";
+import { Link } from "react-router-dom";
+import accountKey from "../assets/account-key.webp";
+import { ErrorAlert, LoadingState } from "../components/ui";
 import { useAnalysisSession } from "../hooks/analysisSessionContext";
 import {
   addWorkspace,
@@ -28,8 +34,40 @@ import {
 } from "../services/workspaceSelection";
 import { normalizeApiError, type NormalizedApiError } from "../utils/errors";
 
-const fieldClass =
-  "block w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-ink";
+import "./AccountPage.css";
+
+function AccountId({ id }: { id: string }) {
+  const [status, setStatus] = useState("");
+  async function copyId() {
+    try {
+      await navigator.clipboard.writeText(id);
+      setStatus("Copied");
+    } catch {
+      setStatus("Select the ID to copy it manually.");
+    }
+  }
+  return (
+    <div>
+      <label htmlFor="account-id">Account ID</label>
+      <div className="ac-field">
+        <output id="account-id">{id}</output>
+        <button
+          type="button"
+          onClick={() => void copyId()}
+          aria-label="Copy account ID"
+          title="Copy account ID"
+        >
+          {status === "Copied" ? <Check size={18} /> : <Copy size={17} />}
+        </button>
+      </div>
+      {status && (
+        <p className="ac-note" role="status">
+          {status}
+        </p>
+      )}
+    </div>
+  );
+}
 
 export function AccountPage() {
   const { clearAnalysisSession } = useAnalysisSession();
@@ -37,6 +75,8 @@ export function AccountPage() {
   const [error, setError] = useState<NormalizedApiError | null>(null);
   const [pending, setPending] = useState(false);
   const [register, setRegister] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
+  const [sessionAttempt, setSessionAttempt] = useState(0);
   const [selection, setSelection] = useState(getSelectedWorkspace);
   const [members, setMembers] = useState<WorkspaceMember[]>([]);
   const [reload, setReload] = useState(0);
@@ -61,7 +101,7 @@ export function AccountPage() {
         if (!controller.signal.aborted) setError(normalizeApiError(cause));
       });
     return () => controller.abort();
-  }, []);
+  }, [sessionAttempt]);
 
   useEffect(() => {
     if (!chosen || !canManage) return;
@@ -77,6 +117,7 @@ export function AccountPage() {
   }, [chosen, canManage, reload]);
 
   function setActive(id: string | null) {
+    setError(null);
     selectWorkspace(id);
     setSelection(id);
     setMembers([]);
@@ -107,6 +148,8 @@ export function AccountPage() {
       );
       form.reset();
       setActive(state.workspaces[0]?.id ?? null);
+      setShowPassword(false);
+      setRegister(false);
       setAccount(state);
     });
   }
@@ -142,210 +185,277 @@ export function AccountPage() {
     });
   }
 
+  const actionLabel = register ? "Create account" : "Sign in";
   return (
-    <div className="space-y-6">
-      <PageHeader
-        title="Account and workspace"
-        description="Manage your session and workspace access."
-      />
-      {error && <ErrorAlert error={error} />}
-      {!account && !error && <LoadingState title="Checking your session" />}
+    <div className={account?.account_id ? "ac" : "ac ac-access"}>
+      <header className="aw-intro">
+        <div>
+          <p className="aw-kicker">Workspace access</p>
+          <h1>
+            Your <em>account.</em>
+          </h1>
+          <p className="aw-lede">
+            {account?.account_id
+              ? "View your account details and manage workspace access."
+              : "Access your saved analyses, switch workspaces and collaborate with your team."}
+          </p>
+          {account?.account_id && (
+            <Link to="/workspace" className="ac-primary">
+              Open workspace <ArrowRight size={17} />
+            </Link>
+          )}
+        </div>
+        <img src={accountKey} width="900" height="500" alt="" />
+      </header>
+      {!account &&
+        (error ? (
+          <ErrorAlert
+            title="Couldn’t check your session"
+            error={error}
+            onRetry={() => {
+              setError(null);
+              setSessionAttempt((n) => n + 1);
+            }}
+          />
+        ) : (
+          <LoadingState title="Checking your session" />
+        ))}
       {account && !account.account_id && (
-        <Card>
-          <CardHeader>
-            <CardTitle>{register ? "Create account" : "Sign in"}</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <form className="max-w-sm space-y-4" onSubmit={handleCredentials}>
-              <label className="block text-sm">
-                Email
+        <section className="ac-card ac-auth" aria-labelledby="access-title">
+          <h2 id="access-title">{actionLabel}</h2>
+          <form onSubmit={handleCredentials} aria-busy={pending}>
+            <div>
+              <label htmlFor="access-email">Email address</label>
+              <div className="ac-field">
+                <Mail size={18} aria-hidden="true" />
                 <input
-                  className={fieldClass}
+                  id="access-email"
                   name="email"
                   type="email"
+                  placeholder="you@example.com"
                   maxLength={254}
                   autoComplete="username"
                   required
                 />
-              </label>
-              <label className="block text-sm">
-                Password
+              </div>
+            </div>
+            <div>
+              <label htmlFor="access-password">Password</label>
+              <div className="ac-field">
+                <LockKeyhole size={18} aria-hidden="true" />
                 <input
-                  className={fieldClass}
+                  id="access-password"
                   name="password"
-                  type="password"
+                  type={showPassword ? "text" : "password"}
                   minLength={12}
                   maxLength={256}
+                  placeholder={
+                    register ? "Create a password" : "Enter your password"
+                  }
                   autoComplete={register ? "new-password" : "current-password"}
+                  aria-describedby={register ? "password-hint" : undefined}
+                  required
+                />
+                <button
+                  type="button"
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                  onClick={() => setShowPassword(!showPassword)}
+                >
+                  {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                </button>
+              </div>
+              {register && (
+                <p id="password-hint" className="ac-note">
+                  Use at least 12 characters.
+                </p>
+              )}
+            </div>
+            {register && (
+              <div>
+                <label htmlFor="access-workspace">Workspace name</label>
+                <div className="ac-field">
+                  <Layers size={18} aria-hidden="true" />
+                  <input
+                    id="access-workspace"
+                    name="workspace"
+                    placeholder="My newsroom"
+                    minLength={2}
+                    maxLength={120}
+                    required
+                  />
+                </div>
+              </div>
+            )}
+            {error && (
+              <ErrorAlert
+                title={
+                  register ? "Couldn’t create account" : "Couldn’t sign in"
+                }
+                error={error}
+              />
+            )}
+            <button type="submit" className="ac-primary" disabled={pending}>
+              {pending
+                ? register
+                  ? "Creating account…"
+                  : "Signing in…"
+                : actionLabel}
+              <ArrowRight size={18} aria-hidden="true" />
+            </button>
+          </form>
+          {account.registration_enabled && (
+            <div className="ac-switch">
+              {register ? "Already have an account?" : "New to sentilliQ?"}
+              <button
+                type="button"
+                disabled={pending}
+                onClick={() => {
+                  setRegister(!register);
+                  setShowPassword(false);
+                  setError(null);
+                }}
+              >
+                {register ? "Sign in" : "Create account"}
+              </button>
+            </div>
+          )}
+        </section>
+      )}
+
+      {account?.account_id && (
+        <div className="ac-settings">
+          {error && <ErrorAlert error={error} className="ac-wide" />}
+          <section className="ac-card">
+            <h2>Profile</h2>
+            <div className="ac-profile">
+              <span className="ac-avatar" aria-hidden="true">
+                {account.email?.[0]}
+              </span>
+              <div>
+                <p className="ac-note">Signed in as</p>
+                {account.email}
+              </div>
+            </div>
+            <AccountId id={account.account_id} />
+            <button
+              type="button"
+              className="ac-secondary"
+              disabled={pending}
+              onClick={() =>
+                void request(async () => {
+                  await signOut();
+                  setActive(null);
+                  setAccount({
+                    ...account,
+                    account_id: null,
+                    email: null,
+                    workspaces: [],
+                  });
+                })
+              }
+            >
+              <LogOut size={16} />
+              Sign out
+            </button>
+          </section>
+          <section className="ac-card">
+            <h2>Workspaces</h2>
+            {chosen ? (
+              <label>
+                Active workspace
+                <select
+                  value={chosen.id}
+                  disabled={pending}
+                  onChange={(event) => setActive(event.target.value)}
+                >
+                  {account.workspaces.map((workspace) => (
+                    <option key={workspace.id} value={workspace.id}>
+                      {workspace.name} ({workspace.role})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : (
+              <p>Create a workspace to get started.</p>
+            )}
+            <form onSubmit={handleWorkspace}>
+              <label>
+                New workspace name
+                <input
+                  name="name"
+                  placeholder="Workspace name"
+                  minLength={2}
+                  maxLength={120}
                   required
                 />
               </label>
-              {register && (
-                <label className="block text-sm">
-                  Workspace name
+              <button type="submit" className="ac-primary" disabled={pending}>
+                <Plus size={17} />
+                Create workspace
+              </button>
+            </form>
+          </section>
+          {chosen && canManage && (
+            <section key={chosen.id} className="ac-card ac-wide ac-team">
+              <h2>Workspace members</h2>
+              <ul aria-label="Workspace members">
+                {members.map((member) => (
+                  <li key={member.account_id}>
+                    <span className="ac-avatar" aria-hidden="true">
+                      {member.email[0]}
+                    </span>
+                    <span className="ac-email">{member.email}</span>
+                    <span className="ac-role">{member.role}</span>
+                    {member.role !== "owner" &&
+                      (chosen.role === "owner" || member.role !== "admin") && (
+                        <button
+                          className="ac-remove"
+                          type="button"
+                          disabled={pending}
+                          aria-label={`Remove access for ${member.email}`}
+                          onClick={() =>
+                            void request(async () => {
+                              await revokeMembership(
+                                chosen.id,
+                                member.account_id,
+                              );
+                              setReload((count) => count + 1);
+                            })
+                          }
+                        >
+                          Remove access
+                        </button>
+                      )}
+                  </li>
+                ))}
+              </ul>
+              <form onSubmit={handleMembership}>
+                <label>
+                  Member account ID
                   <input
-                    className={fieldClass}
-                    name="workspace"
-                    minLength={2}
-                    maxLength={120}
+                    name="account"
+                    placeholder="Paste an account ID"
                     required
                   />
                 </label>
-              )}
-              <div className="flex flex-wrap gap-2">
-                <Button type="submit" isLoading={pending}>
-                  {register ? "Create account" : "Sign in"}
-                </Button>
-                {account.registration_enabled && (
-                  <Button
-                    variant="outline"
-                    disabled={pending}
-                    onClick={() => setRegister(!register)}
-                  >
-                    {register ? "Use an existing account" : "Register"}
-                  </Button>
-                )}
-              </div>
-            </form>
-          </CardContent>
-        </Card>
-      )}
-      {account?.account_id && (
-        <>
-          <Card>
-            <CardHeader>
-              <CardTitle>Workspace selection</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <p className="text-sm">{account.email}</p>
-              <label className="block text-sm">
-                Account ID
-                <input
-                  className={fieldClass}
-                  value={account.account_id}
-                  readOnly
-                />
-              </label>
-              {chosen && (
-                <label className="block text-sm">
-                  Active workspace
-                  <select
-                    className={fieldClass}
-                    value={chosen.id}
-                    disabled={pending}
-                    onChange={(event) => setActive(event.target.value)}
-                  >
-                    {account.workspaces.map((workspace) => (
-                      <option key={workspace.id} value={workspace.id}>
-                        {workspace.name} ({workspace.role})
-                      </option>
-                    ))}
+                <label>
+                  Member role
+                  <select name="role" defaultValue="analyst">
+                    <option value="analyst">Analyst</option>
+                    <option value="viewer">Viewer</option>
+                    {chosen.role === "owner" && (
+                      <option value="admin">Admin</option>
+                    )}
                   </select>
                 </label>
-              )}
-              <form className="max-w-sm space-y-2" onSubmit={handleWorkspace}>
-                <label className="block text-sm">
-                  New workspace name
-                  <input
-                    className={fieldClass}
-                    name="name"
-                    minLength={2}
-                    maxLength={120}
-                    required
-                  />
-                </label>
-                <Button type="submit" disabled={pending}>
-                  Create workspace
-                </Button>
+                <button type="submit" className="ac-primary" disabled={pending}>
+                  <UsersRound size={17} />
+                  Save access
+                </button>
               </form>
-              <Button
-                variant="outline"
-                disabled={pending}
-                onClick={() =>
-                  void request(async () => {
-                    await signOut();
-                    setActive(null);
-                    setAccount({
-                      ...account,
-                      account_id: null,
-                      email: null,
-                      workspaces: [],
-                    });
-                  })
-                }
-              >
-                Sign out
-              </Button>
-            </CardContent>
-          </Card>
-          {chosen && canManage && (
-            <Card>
-              <CardHeader>
-                <CardTitle>Workspace members</CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                <ul className="space-y-2">
-                  {members.map((member) => (
-                    <li
-                      key={member.account_id}
-                      className="flex items-center justify-between gap-3 text-sm"
-                    >
-                      <span>
-                        {member.email} · {member.role}
-                      </span>
-                      {member.role !== "owner" &&
-                        (chosen.role === "owner" ||
-                          member.role !== "admin") && (
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            disabled={pending}
-                            onClick={() =>
-                              void request(async () => {
-                                await revokeMembership(
-                                  chosen.id,
-                                  member.account_id,
-                                );
-                                setReload((count) => count + 1);
-                              })
-                            }
-                          >
-                            Remove access
-                          </Button>
-                        )}
-                    </li>
-                  ))}
-                </ul>
-                <form
-                  className="max-w-sm space-y-2"
-                  onSubmit={handleMembership}
-                >
-                  <label className="block text-sm">
-                    Member account ID
-                    <input className={fieldClass} name="account" required />
-                  </label>
-                  <label className="block text-sm">
-                    Member role
-                    <select
-                      className={fieldClass}
-                      name="role"
-                      defaultValue="analyst"
-                    >
-                      <option value="analyst">Analyst</option>
-                      <option value="viewer">Viewer</option>
-                      {chosen.role === "owner" && (
-                        <option value="admin">Admin</option>
-                      )}
-                    </select>
-                  </label>
-                  <Button type="submit" disabled={pending}>
-                    Save access
-                  </Button>
-                </form>
-              </CardContent>
-            </Card>
+            </section>
           )}
-        </>
+        </div>
       )}
     </div>
   );

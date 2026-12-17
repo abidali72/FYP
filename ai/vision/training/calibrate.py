@@ -8,7 +8,10 @@ from typing import Any, Literal
 
 import numpy as np
 
-from ai.vision.evaluation.metrics import expected_calibration_error, negative_log_likelihood
+from ai.vision.evaluation.metrics import (
+    expected_calibration_error,
+    negative_log_likelihood,
+)
 from ai.vision.models.loader import build_torchvision_backbone, find_vision_weights_file
 from ai.vision.models.model_card import VisionModelCard
 from ai.vision.preprocessing.image import preprocess_rgb_batch
@@ -119,6 +122,27 @@ def calibrate_vision_model(
     nll_after = negative_log_likelihood(y_true, probs_after)
     ece_after = expected_calibration_error(y_true, probs_after)
 
+    auth_indices = {
+        idx for idx, lbl in enumerate(card.labels) if card.label_polarity[lbl] == "authentic"
+    }
+    pos_indices = [
+        idx for idx, lbl in enumerate(card.labels) if card.label_polarity[lbl] != "authentic"
+    ]
+    p_pos_after = [sum(float(row[i]) for i in pos_indices) for row in probs_after]
+    auth_y = [i for i, yt in enumerate(y_true) if yt in auth_indices]
+    pos_y = [i for i, yt in enumerate(y_true) if yt not in auth_indices]
+    auth_recall = (
+        round(sum(1 for i in auth_y if p_pos_after[i] < 0.5) / float(len(auth_y)), 6)
+        if auth_y
+        else None
+    )
+    auth_fpr = round(1.0 - auth_recall, 6) if auth_recall is not None else None
+    pos_recall = (
+        round(sum(1 for i in pos_y if p_pos_after[i] >= 0.5) / float(len(pos_y)), 6)
+        if pos_y
+        else None
+    )
+
     updated = card.model_copy(update={"temperature": best_temp, "calibrated": True})
     updated.save(resolved_dir)
 
@@ -131,6 +155,9 @@ def calibrate_vision_model(
         "nll_after": nll_after,
         "ece_before": ece_before,
         "ece_after": ece_after,
+        "authentic_recall_at_050": auth_recall,
+        "authentic_fpr_at_050": auth_fpr,
+        "positive_recall_at_050": pos_recall,
         "calibrated_at": datetime.now(UTC).isoformat(),
     }
     cal_path = resolved_dir / "calibration.json"

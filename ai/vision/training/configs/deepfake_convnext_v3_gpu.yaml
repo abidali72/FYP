@@ -1,0 +1,54 @@
+# Next-Gen v3 GPU deepfake & synthetic-face detector on ConvNeXt-Tiny aligned with YuNet face crops.
+# Combines face-swap pairs (Sowaiba01/Deepfake), modern deepfake sets (dappai/Deepfake-vs-Real-v2),
+# YuNet-cropped Flux/Sora-2/Veo-3/GenAI faces, and authentic portrait hard negatives (FFHQ-512 & real photos),
+# strictly grouped by source identity / video stem across train/valid/test splits.
+
+task: deepfake
+architecture: torchvision_convnext_tiny
+model_id: convnext-tiny-deepfake-v3-gpu
+version: "3.0.0"
+base_model: torchvision/convnext_tiny
+pretrained_backbone: true
+
+dataset:
+  manifest_path: datasets/processed/vision_deepfake_v3_gpu/manifest.jsonl
+  require_disjoint_groups: true
+
+labels:
+  - authentic
+  - deepfake
+
+label_polarity:
+  authentic: authentic
+  deepfake: deepfake
+
+input_size: 224
+batch_size: 32
+eval_batch_size: 64
+epochs: 8
+learning_rate: 1.0e-4
+weight_decay: 0.02
+grad_clip: 1.0
+label_smoothing: 0.05
+lr_scheduler: cosine
+warmup_ratio: 0.08
+selection_metric: balanced_fpr_f1
+jpeg_aug_quality_range:
+  - 35
+  - 95
+scale_crop_aug_prob: 0.35
+webp_aug_prob: 0.15
+grayscale_aug_prob: 0.08
+color_jitter_aug_prob: 0.20
+seed: 42
+class_weighting: true
+early_stopping_patience: 3
+device: auto
+
+license: "BSD-3-Clause (torchvision ConvNeXt-Tiny); MIT + Apache-2.0 + CDLA-Permissive-2.0 (Sowaiba01, dappai, FFHQ-512, Parveshiiii, Rapidata Flux/Sora/Veo)"
+training_datasets:
+  - "Sowaiba01/Deepfake paired real vs inswapper_128 face swaps (MIT, YuNet-aligned)"
+  - "dappai/Deepfake-vs-Real-v2 high-res real vs deepfake faces (Apache-2.0, YuNet-aligned)"
+  - "Rapidata Flux-2-Pro / GPT-4o & Sora-2 / Veo-3 / Veo-3.1 AI faces (CDLA-Permissive-2.0 / Apache-2.0)"
+  - "Parveshiiii/AI-vs-Real faces (MIT, YuNet-aligned)"
+  - "Ryan-sjtu/ffhq512-caption authentic close-up real portrait hard negatives (MIT)"

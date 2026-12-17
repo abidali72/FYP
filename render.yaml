@@ -3,17 +3,15 @@ services:
     name: sentilliq-api
     runtime: python
     plan: standard
-    healthCheckPath: /api/v1/health/live
+    healthCheckPath: /api/v1/health/ready
     buildCommand: >-
       python -m pip install --upgrade pip &&
       python -m pip install --extra-index-url https://download.pytorch.org/whl/cpu './backend[nlp,redis]'
-    # fetch_models runs WITHOUT --strict: weights that are not yet hosted
-    # (NLP_MODEL_HF_REPO unset) degrade that module to unavailable_model
-    # instead of crash-looping the whole API. Alembic must still succeed.
-    # --proxy-headers + forwarded-allow-ips=* : Render terminates TLS at its
-    # own proxy, which is the only ingress; this makes the per-IP rate
-    # limiter see the real client IP instead of the proxy IP.
-    startCommand: cd backend && PYTHONPATH=.. python ../scripts/fetch_models.py && alembic upgrade head && PYTHONPATH=.. uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips=* --no-access-log
+    startCommand: cd backend && export PYTHONPATH=.. && python ../scripts/fetch_models.py --release && alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --no-access-log
+    disk:
+      name: sentilliq-media
+      mountPath: /var/data
+      sizeGB: 5
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.0
@@ -33,12 +31,34 @@ services:
         value: ./model_artifacts/registry.yaml
       - key: NLP_MODEL_HF_REPO
         sync: false
+      - key: NLP_CREDIBILITY_HF_REPO
+        sync: false
       - key: HF_TOKEN
         sync: false
       - key: NLP_MODEL_WEIGHTS_URL
         sync: false
+      - key: NLP_CREDIBILITY_WEIGHTS_URL
+        sync: false
+      - key: VISION_FACE_DETECTOR_HF_REPO
+        sync: false
+      - key: VISION_FACE_DETECTOR_WEIGHTS_URL
+        sync: false
+      - key: VISION_DEEPFAKE_WEIGHTS_URL
+        sync: false
+      - key: VISION_DEEPFAKE_HF_REPO
+        sync: false
+      - key: VISION_MANIPULATION_WEIGHTS_URL
+        sync: false
+      - key: VISION_MANIPULATION_HF_REPO
+        sync: false
+      - key: VERIFICATION_ALLOW_LIVE
+        value: "false"
+      - key: GEOCODER_ALLOW_LIVE
+        value: "false"
+      - key: FORWARDED_ALLOW_IPS
+        sync: false
       - key: MEDIA_STORAGE_DIR
-        value: ./storage/media
+        value: /var/data/media
       - key: DATABASE_URL
         fromDatabase:
           name: sentilliq-db

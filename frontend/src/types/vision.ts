@@ -62,4 +62,5 @@ export interface VisionResult extends ModuleResultBase {
   exif: EXIFForensics | null;
   manipulation: ManipulationPrediction | null;
   deepfake: DeepfakePrediction | null;
+  flagged_frames?: FlaggedVideoFrame[];
 }

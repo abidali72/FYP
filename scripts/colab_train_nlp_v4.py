@@ -1,4 +1,4 @@
-"""End-to-end Google Colab GPU pipeline (v4): dataset prep -> train -> calibrate -> multi-suite eval."""
+"""End-to-end Google Colab GPU pipeline (v4): dataset prep, train, calibrate, and eval."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import csv
 import io
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -49,7 +50,13 @@ def _ensure_liar2_train(liar2_train_path: Path) -> Path:
             if lbl_int == 3 or not stmt:
                 continue
             pol = "fake" if lbl_int <= 2 else "reliable"
-            rows_out.append((stmt.replace("\t", " ").replace("\r", " ").replace("\n", " "), pol, "liar2_apache2"))
+            rows_out.append(
+                (
+                    stmt.replace("\t", " ").replace("\r", " ").replace("\n", " "),
+                    pol,
+                    "liar2_apache2",
+                )
+            )
 
     with liar2_train_path.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle, delimiter="\t")
@@ -98,6 +105,9 @@ def main() -> None:
     from ai.nlp.models.loader import find_weights_file
     from ai.nlp.training.calibrate import calibrate_model
     from ai.nlp.training.config import load_training_config
+    from ai.nlp.training.prepare_commercial_v4_dataset import (
+        build_commercial_v4_dataset,
+    )
     from ai.nlp.training.prepare_strong_v3_dataset import build_strong_v4_dataset
     from ai.nlp.training.prepare_v2_dataset import build_combined_v2_dataset
     from ai.nlp.training.train_classifier import train_from_config
@@ -122,6 +132,12 @@ def main() -> None:
         type=str,
         default=(os.getenv("HF_TOKEN") or os.getenv("HUGGING_FACE_HUB_TOKEN") or "").strip(),
     )
+    parser.add_argument(
+        "--save-dir",
+        type=Path,
+        default=None,
+        help="Optional output directory (e.g. Google Drive path) to copy trained artifacts into.",
+    )
     args = parser.parse_args()
 
     print(
@@ -129,22 +145,38 @@ def main() -> None:
         + (f" ({torch.cuda.get_device_name(0)})" if torch.cuda.is_available() else " [CPU SLOW!]")
     )
     if not torch.cuda.is_available():
-        print("WARNING: Running without CUDA GPU. Select 'T4 GPU' in Colab Runtime for fast training.")
+        print(
+            "WARNING: Running without CUDA GPU. Select 'T4 GPU' in Colab Runtime for fast training."
+        )
 
     if not args.skip_dataset_prep:
-        print("Step 1/6: Ensuring base corpora and building bidirectional v4 dataset...")
-        combined_dir = REPO_ROOT / "datasets" / "raw" / "combined_v2"
-        if not (combined_dir / "train.tsv").is_file():
-            build_combined_v2_dataset(output_dir=combined_dir)
-        liar2_train = REPO_ROOT / "datasets" / "processed" / "liar2_commercial" / "train.tsv"
-        _ensure_liar2_train(liar2_train)
-        liar2_valid_bm = REPO_ROOT / "datasets" / "benchmarks" / "nlp_independent" / "liar2_valid.tsv"
-        liar2_test_bm = REPO_ROOT / "datasets" / "benchmarks" / "nlp_independent" / "liar2_test.tsv"
-        if not (liar2_valid_bm.is_file() and liar2_test_bm.is_file()):
-            from scripts.build_evaluation_suites import fetch_hf_liar2_heldout
+        if "commercial" in str(args.config).lower():
+            print("Step 1/6: Building strictly commercial v4 NLP dataset...")
+            ds_dir = build_commercial_v4_dataset(
+                output_dir=REPO_ROOT / "datasets" / "processed" / "credibility_commercial_v4_gpu",
+                liar2_per_class=3500,
+                pubhealth_per_class=2400,
+                intel_per_class=1800,
+                debias_per_class_per_source=350,
+            )
+        else:
+            print("Step 1/6: Ensuring base corpora and building bidirectional v4 dataset...")
+            combined_dir = REPO_ROOT / "datasets" / "raw" / "combined_v2"
+            if not (combined_dir / "train.tsv").is_file():
+                build_combined_v2_dataset(output_dir=combined_dir)
+            liar2_train = REPO_ROOT / "datasets" / "processed" / "liar2_commercial" / "train.tsv"
+            _ensure_liar2_train(liar2_train)
+            liar2_valid_bm = (
+                REPO_ROOT / "datasets" / "benchmarks" / "nlp_independent" / "liar2_valid.tsv"
+            )
+            liar2_test_bm = (
+                REPO_ROOT / "datasets" / "benchmarks" / "nlp_independent" / "liar2_test.tsv"
+            )
+            if not (liar2_valid_bm.is_file() and liar2_test_bm.is_file()):
+                from scripts.build_evaluation_suites import fetch_hf_liar2_heldout
 
-            fetch_hf_liar2_heldout()
-        ds_dir = build_strong_v4_dataset()
+                fetch_hf_liar2_heldout()
+            ds_dir = build_strong_v4_dataset()
         print(f"Dataset ready at {ds_dir}")
         print((ds_dir / "dataset_audit.json").read_text(encoding="utf-8"))
 
@@ -186,6 +218,32 @@ def main() -> None:
     else:
         print("Step 5/6: Skipping independent LIAR2 test split (file not found).")
 
+    pubhealth_test = (
+        REPO_ROOT / "datasets" / "benchmarks" / "nlp_independent" / "pubhealth_test.tsv"
+    )
+    if pubhealth_test.is_file():
+        print("Step 5b/6: Evaluating independent PubHealth (MIT) held-out test split...")
+        ph_cfg = cfg.model_copy(
+            update={
+                "dataset": cfg.dataset.model_copy(
+                    update={
+                        "test_path": pubhealth_test,
+                        "id_field": None,
+                        "split_field": None,
+                        "source_dataset": "pubhealth_test",
+                    }
+                )
+            }
+        )
+        _, ph_md = evaluate_model(
+            model_dir,
+            ph_cfg,
+            split="test",
+            threshold=0.50,
+            output_path=model_dir / "eval_pubhealth_test.json",
+        )
+        print(ph_md.read_text(encoding="utf-8"))
+
     print("Step 6/6: Running 7-case real-world & hoax verification probe benchmark...")
     probe = run_probe_benchmark(model_dir=model_dir, threshold=0.50)
     probe_md = render_probe_markdown(probe)
@@ -209,8 +267,15 @@ def main() -> None:
         f"    base_model: {cfg.base_model}\n"
         f"    is_baseline: false\n"
         f"    calibrated: true\n"
-        f"    license: {cfg.license}"
+        f"    license: {cfg.license}\n"
+        f"    commercial_use_approved: false"
     )
+
+    if args.save_dir is not None:
+        save_target = args.save_dir.expanduser().resolve()
+        save_target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(model_dir, save_target, dirs_exist_ok=True)
+        print(f"\nCopied trained checkpoint and evaluation reports to: {save_target}")
 
     if args.hf_repo:
         print(f"\nUploading trained checkpoint to Hugging Face Hub repo '{args.hf_repo}'...")

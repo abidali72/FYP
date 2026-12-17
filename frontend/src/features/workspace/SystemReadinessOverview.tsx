@@ -58,21 +58,27 @@ export function SystemReadinessOverview() {
 
   const registryStatus = readiness?.checks.model_registry ?? null;
   const modelsRegistered = readiness?.models_registered ?? 0;
+  const inference = readiness?.checks.inference;
   const modelsValue =
-    registryStatus === "loaded"
-      ? `${modelsRegistered} registered`
-      : registryStatus === "missing"
-        ? "Registry missing"
-        : "Unknown";
+    inference === "unavailable"
+      ? "Inference unavailable"
+      : registryStatus === "loaded"
+        ? `${modelsRegistered} registered`
+        : registryStatus === "missing"
+          ? "Registry missing"
+          : "Unknown";
 
   const modelsStatStatus: StatStatus =
-    registryStatus === "loaded"
-      ? "ok"
-      : registryStatus === "missing"
-        ? "warn"
-        : "neutral";
+    inference === "unavailable"
+      ? "error"
+      : registryStatus === "loaded"
+        ? "ok"
+        : registryStatus === "missing"
+          ? "warn"
+          : "neutral";
 
-  const modelsMeta = "—";
+  const modelsMeta =
+    inference === "ready" ? "Core inference verified" : "Inference unverified";
 
   return (
     <section aria-labelledby="status-heading" className="space-y-4">

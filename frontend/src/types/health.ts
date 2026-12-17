@@ -19,6 +19,7 @@ export interface ReadinessChecks {
   database: "connected" | "unavailable";
   database_latency_ms: number | null;
   model_registry: "loaded" | "missing";
+  inference?: "ready" | "unavailable" | "unchecked";
 }
 
 export interface ReadinessResponse {

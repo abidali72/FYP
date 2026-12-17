@@ -231,3 +231,129 @@ def test_event_clustering_separates_quantities_and_merges_acronym_and_yearless_c
     assert karachi_a is not None and karachi_a == karachi_b
     assert quetta_12 is None and quetta_41 is None
     assert ecb_full is not None and ecb_full == ecb_abbr
+
+
+def test_event_clustering_ignores_publisher_attributions_and_wire_datelines() -> None:
+    docs = [
+        (
+            "ISLAMABAD: Finance Division kept petrol price unchanged while cutting diesel "
+            "by Rs 4 per litre."
+        ),
+        (
+            "Geo News confirmed federal authorities kept petrol price unchanged and slashed "
+            "diesel by Rs 4 per litre."
+        ),
+    ]
+    vectors = [[0.98, 0.15], [0.97, 0.18]]
+    result = cluster_events(
+        [vectors[0]],
+        vectors,
+        docs,
+        ["dawn-fuel", "geo-fuel"],
+        [set(tokenize_terms(d)) for d in docs],
+    )
+    assert result.groups[0] is not None and result.groups[0] == result.groups[1]
+
+
+def test_event_clustering_ignores_channel_numbers_clocks_and_propagates_coherence() -> None:
+    """Broadcast channel numbers and clock times do not split stories; coherence propagates."""
+    from app.services.rag_retrieval import (
+        RawCandidatePassage,
+        build_event_clusters,
+        rerank_evidence_passages,
+    )
+
+    docs = [
+        "24 News HD reported at 3:30 pm that SBP held the policy rate unchanged in Karachi.",
+        "92 News HD said at 4 pm the State Bank of Pakistan held its key policy rate in Karachi.",
+    ]
+    vectors = [[0.99, 0.10], [0.97, 0.14]]
+    res = cluster_events(
+        [vectors[0]],
+        vectors,
+        docs,
+        ["ch-24", "ch-92"],
+        [set(tokenize_terms(d)) for d in docs],
+    )
+    assert res.groups[0] is not None and res.groups[0] == res.groups[1]
+    assert 1 in res.cluster_coherence and res.cluster_coherence[1] > 0.95
+
+    class _CoherenceEmbedder:
+        embedding_centering = False
+        semantic_floor = 0.45
+
+        def is_available(self) -> bool:
+            return True
+
+        def embed_texts(self, texts: list[str]) -> list[list[float]]:
+            # Give identical direction so pairwise coherence is ~1.0 (not overwritten by 0.5).
+            return [[0.8, 0.6] for _ in texts]
+
+    claims = [("State Bank of Pakistan kept its benchmark policy rate unchanged in Karachi.", 0.9)]
+    coherence_map: dict[int, float] = {}
+    passages = rerank_evidence_passages(
+        claims,
+        [
+            RawCandidatePassage(
+                source_type="news",
+                provider="24 News HD",
+                title="SBP policy rate decision announced in Karachi",
+                snippet=docs[0],
+                url="https://24newshd.example/sbp",
+                publisher="24 News HD",
+                published_at="2026-12-10T10:30:00Z",
+            ),
+            RawCandidatePassage(
+                source_type="news",
+                provider="92 News HD",
+                title="State Bank of Pakistan holds key policy rate in Karachi",
+                snippet=docs[1],
+                url="https://92newshd.example/sbp",
+                publisher="92 News HD",
+                published_at="2026-12-10T11:00:00Z",
+            ),
+        ],
+        sentence_embedder=_CoherenceEmbedder(),
+        coherence_out=coherence_map,
+    )
+    assert coherence_map and coherence_map[1] >= 0.99
+    built = build_event_clusters(claims, passages, cluster_coherence=coherence_map)
+    assert built and built[0].coherence_score == coherence_map[1]
+
+
+def test_event_clustering_rejects_country_masked_city_splits_and_multidate_merges() -> None:
+    """Broad country overlap must not mask distinct cities, routes must not mask counts."""
+    docs = [
+        "Heavy flooding submerged roads in Karachi, Pakistan after October 12, 2024 rains.",
+        "Rescue teams cleared flooded avenues in Karachi, Pakistan on Oct 12 2024.",
+        "Protesters blocked highway traffic in Lahore, Pakistan on October 12, 2024.",
+        "Twelve passengers died in a crash near Highway 4 in Quetta on May 4, 2025.",
+        "Forty-one passengers died in a crash near Highway 4 in Quetta on May 4, 2025.",
+        (
+            "Updated October 13, 2024 after the October 12 storm hit the north rail corridor "
+            "outside Zurich."
+        ),
+        "November 18, 2024 windstorm damaged power lines along the rail corridor near Zurich.",
+    ]
+    vectors = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.95, 0.05, 0.0, 0.0],
+        [0.94, 0.06, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.99, 0.02, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.96, 0.05],
+    ]
+    res = cluster_events(
+        [vectors[0]],
+        vectors,
+        docs,
+        [f"story-{i}" for i in range(len(docs))],
+        [set(tokenize_terms(d)) for d in docs],
+    )
+    kar_a, kar_b, lahore, q_12, q_41, oct_storm, nov_storm = res.groups
+    assert kar_a is not None and kar_a == kar_b
+    assert lahore is None
+    assert q_12 is None and q_41 is None
+    assert oct_storm is None and nov_storm is None
+    assert different_event_date(docs[5], docs[6]) is True

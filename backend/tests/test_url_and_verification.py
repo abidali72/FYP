@@ -1945,3 +1945,508 @@ def test_sentence_level_nli_fallback_recovers_diluted_multisource_stance() -> No
     assert len(nli.calls) == 2
     assert len(passages) == 1
     assert passages[0].stance == "contradicting"
+
+
+def test_pakistani_ministry_and_capital_do_not_trigger_homonym_conflict() -> None:
+    """National claim mentioning Pakistan stays compatible with Islamabad / Finance Division."""
+    from dataclasses import dataclass
+
+    from app.services.rag_retrieval import RawCandidatePassage, rerank_evidence_passages
+
+    @dataclass(frozen=True)
+    class _RefuteNLI:
+        stance: str = "contradicting"
+        entailment: float = 0.01
+        contradiction: float = 0.98
+        neutral: float = 0.01
+        confidence: float = 0.98
+
+    class _NLI:
+        def is_available(self) -> bool:
+            return True
+
+        def predict_stance_batch(self, pairs: list[tuple[str, str]]) -> list[_RefuteNLI]:
+            return [_RefuteNLI() for _ in pairs]
+
+    claim = "OGRA increased the petrol price by Rs 45 per litre across Pakistan in December 2026."
+    cand = RawCandidatePassage(
+        source_type="news",
+        provider="Publisher article",
+        title="Govt cuts diesel price by Rs4 per litre, keeps petrol price unchanged",
+        snippet=(
+            "ISLAMABAD: OGRA and the Finance Division did not increase petrol prices in "
+            "December 2026, keeping the petrol rate unchanged while cutting diesel by Rs 4."
+        ),
+        url="https://www.dawn.com/news/2049896/petrol-unchanged",
+        publisher="Dawn",
+        published_at="2026-12-08T17:30:00Z",
+    )
+    passages = rerank_evidence_passages([(claim, 0.9)], [cand], nli_classifier=_NLI())
+    assert len(passages) == 1
+    assert passages[0].stance == "contradicting"
+
+
+def test_orchestrator_translates_urdu_text_for_nlp_and_adds_warning(tmp_path: Path) -> None:
+    """Urdu text submitted to AnalysisOrchestrator is translated to English before NLP/Geo."""
+    from contextlib import contextmanager
+
+    from app.core.config import Settings
+    from app.db.models import Base
+    from app.db.session import dispose_engine, get_engine, session_scope
+    from app.schemas.analysis import TextAnalysisCreateRequest
+    from app.services.analysis_orchestrator import AnalysisOrchestrator
+
+    from ai.fusion.inference.service import FusionService
+    from shared.contracts.common import ModelMetadata
+    from shared.contracts.enums import ModelRuntime, ModuleStatus, RiskTier
+    from shared.contracts.geolocation import GeolocationResult
+    from shared.contracts.nlp import CredibilityPrediction, NLPResult
+    from shared.contracts.ocr import OCRResult
+    from shared.contracts.verification import (
+        ClaimBusterSourceResult,
+        EvidenceVerificationResult,
+        FactCheckSourceResult,
+        NewsVerificationSourceResult,
+    )
+    from shared.contracts.vision import VisionResult
+
+    class _StubUrduTranslator:
+        def is_available(self) -> bool:
+            return True
+
+        def translate_texts(self, texts: list[str]) -> list[str]:
+            return [
+                (
+                    "The Khyber Pakhtunkhwa government officially announced winter vacations "
+                    "for all public and private schools in December 2026."
+                )
+                for _ in texts
+            ]
+
+    class _RecordingNLP:
+        def __init__(self) -> None:
+            self.seen_texts: list[str | None] = []
+
+        def analyze(self, *, user_text: str | None, ocr_text: str | None = None) -> NLPResult:
+            del ocr_text
+            self.seen_texts.append(user_text)
+            return NLPResult(
+                status=ModuleStatus.SUCCESS,
+                confidence=0.72,
+                alphabetic_token_count=18,
+                verdict="potentially_reliable",
+                predicted_label="reliable",
+                label_probabilities={"reliable": 0.86, "fake": 0.14},
+                credibility=CredibilityPrediction(
+                    risk_score=0.14, risk_tier=RiskTier.LOW, confidence=0.72
+                ),
+                model_meta=ModelMetadata(
+                    model_id="stub-nlp",
+                    model_version="1.0.0",
+                    runtime=ModelRuntime.PYTORCH,
+                    calibrated=True,
+                ),
+            )
+
+    class _StubGeo:
+        def __init__(self) -> None:
+            self.seen_texts: list[str | None] = []
+
+        def analyze(
+            self,
+            *,
+            entities: object = None,
+            user_text: str | None = None,
+            ocr_text: str | None = None,
+            exif_gps: object = None,
+        ) -> GeolocationResult:
+            del entities, ocr_text, exif_gps
+            self.seen_texts.append(user_text)
+            return GeolocationResult(status=ModuleStatus.MISSING_RESULTS)
+
+    class _StubVision:
+        def analyze(self, *args: object, **kwargs: object) -> VisionResult:
+            raise AssertionError("Vision should not run for text input")
+
+    class _StubOCR:
+        def extract(self, *args: object, **kwargs: object) -> OCRResult:
+            raise AssertionError("OCR should not run for text input")
+
+    class _StubSampler:
+        def sample(self, *args: object, **kwargs: object) -> object:
+            raise AssertionError("Sampler should not run for text input")
+
+    class _StubVerification:
+        def verify(self, **kwargs: object) -> EvidenceVerificationResult:
+            del kwargs
+            return EvidenceVerificationResult(
+                status="skipped",
+                overall_verdict="insufficient_evidence",
+                grounded_summary="Skipped in unit test.",
+                fact_check=FactCheckSourceResult(status="unavailable"),
+                claimbuster=ClaimBusterSourceResult(status="unavailable"),
+                news_coverage=NewsVerificationSourceResult(status="unavailable"),
+            )
+
+    dispose_engine()
+    db_path = tmp_path / "urdu_orch.db"
+    settings = Settings(
+        _env_file=None,
+        database_url=f"sqlite:///{db_path.as_posix()}",
+        geocoder_allow_live=False,
+        verification_allow_live=False,
+    )
+    engine = get_engine(settings)
+    Base.metadata.create_all(engine)
+
+    @contextmanager
+    def _provider():
+        with session_scope(settings) as s:
+            yield s
+
+    nlp_stub = _RecordingNLP()
+    geo_stub = _StubGeo()
+    orchestrator = AnalysisOrchestrator(
+        settings=settings,
+        nlp_service=nlp_stub,
+        vision_service=_StubVision(),
+        ocr_service=_StubOCR(),
+        geolocation_service=geo_stub,
+        fusion_service=FusionService(),
+        video_sampler=_StubSampler(),
+        verification_service=_StubVerification(),  # type: ignore[arg-type]
+        session_provider=_provider,
+        urdu_translator=_StubUrduTranslator(),
+    )
+    urdu_claim = (
+        "خیبر پختونخوا حکومت نے دسمبر دو ہزار چھبیس میں تمام سرکاری اور نجی "
+        "اسکولوں کی سردیوں کی تعطیلات کا باضابطہ اعلان کر دیا ہے"
+    )
+    try:
+        response = orchestrator._execute_text_sync(
+            TextAnalysisCreateRequest(text=urdu_claim),
+            tracked_id=[],
+        )
+        assert nlp_stub.seen_texts == [
+            "The Khyber Pakhtunkhwa government officially announced winter vacations "
+            "for all public and private schools in December 2026."
+        ]
+        assert geo_stub.seen_texts == nlp_stub.seen_texts
+        assert response.results.nlp is not None
+        assert "translated_urdu_input_for_nlp" in response.results.nlp.warnings
+    finally:
+        dispose_engine()
+
+
+def test_question_answering_polar_and_wh_plus_low_bert_floor() -> None:
+    """Verify WH direct answers, Yes/No question NLI hypothesis alignment, and low-BERT guard."""
+    from dataclasses import dataclass
+
+    from app.services.rag_retrieval import (
+        RawCandidatePassage,
+        evaluate_claims_and_synthesize,
+        is_any_question,
+        is_polar_question,
+        polar_question_to_hypothesis,
+        rerank_evidence_passages,
+    )
+
+    wh_q = "Can you tell me what is the capital of Pakistan?"
+    polar_q = "Is Islamabad the capital of Pakistan?"
+    assert is_any_question(wh_q)
+    assert is_polar_question(polar_q)
+    assert polar_question_to_hypothesis(polar_q) == "Islamabad is the capital of Pakistan."
+
+    wiki_cand = RawCandidatePassage(
+        source_type="wikipedia",
+        provider="Wikipedia",
+        title="Islamabad",
+        snippet=(
+            "Islamabad is the capital city of Pakistan. "
+            "It is the country's ninth-most populous city."
+        ),
+        url="https://en.wikipedia.org/wiki/Islamabad",
+        publisher="Wikipedia",
+        published_at=None,
+    )
+    wh_passages = rerank_evidence_passages([(wh_q, 0.6)], [wiki_cand])
+    assert all(p.stance == "related" for p in wh_passages)
+    wh_items, wh_verdict, _, wh_summary = evaluate_claims_and_synthesize([(wh_q, 0.6)], wh_passages)
+    assert wh_verdict == "unverified"
+    assert wh_summary is not None
+    assert "Direct answer from retrieved sources" in wh_summary
+    assert "Islamabad is the capital city of Pakistan." in wh_summary
+    assert "Key evidence [" in wh_summary
+    assert "Answered from retrieved reference coverage" in wh_items[0].rationale
+
+    @dataclass(frozen=True)
+    class _NLIScore:
+        stance: str
+        entailment: float
+        contradiction: float
+        neutral: float
+        confidence: float
+
+    class _PolarAwareNLI:
+        def __init__(self) -> None:
+            self.seen_hypotheses: list[str] = []
+
+        def is_available(self) -> bool:
+            return True
+
+        def predict_stance_batch(self, pairs: list[tuple[str, str]]) -> list[_NLIScore]:
+            self.seen_hypotheses.extend(hyp for _p, hyp in pairs)
+            return [_NLIScore("corroborating", 0.94, 0.02, 0.04, 0.94) for _ in pairs]
+
+    class _LowBertEmbedder:
+        embedding_centering = False
+        semantic_floor = 0.36
+
+        def is_available(self) -> bool:
+            return True
+
+        def embed_texts(self, texts: list[str]) -> list[list[float]]:
+            out = []
+            for t in texts:
+                if "global climate" in t.lower():
+                    out.append([1.0, 0.0])
+                else:
+                    out.append([0.1, 0.99])  # Low cosine similarity ~0.10 < 0.36 floor
+            return out
+
+    nli = _PolarAwareNLI()
+    news_cand = RawCandidatePassage(
+        source_type="news",
+        provider="Dawn",
+        title="Islamabad marked capital milestone",
+        snippet="Islamabad is the capital of Pakistan and hosts all federal ministries.",
+        url="https://www.dawn.com/news/101",
+        publisher="Dawn",
+        published_at="2026-01-05T00:00:00Z",
+    )
+    polar_passages = rerank_evidence_passages(
+        [(polar_q, 0.7)],
+        [wiki_cand, news_cand],
+        nli_classifier=nli,
+    )
+    assert any(h == "Islamabad is the capital of Pakistan." for h in nli.seen_hypotheses)
+    _, polar_verdict, _, polar_summary = evaluate_claims_and_synthesize(
+        [(polar_q, 0.7)], polar_passages
+    )
+    assert polar_verdict == "supported"
+    assert polar_summary is not None and polar_summary.startswith("Answer: Yes — ")
+
+    # Low-BERT off-topic passage must never remain 'corroborating' even with shared lexical terms.
+    off_topic_claim = "This article covers global climate policy negotiations in Paris."
+    off_topic_cand = RawCandidatePassage(
+        source_type="news",
+        provider="News",
+        title="Global test drivers race in Paris cafe exhibition",
+        snippet="Visitors sampled cafe menus during an exhibition race in Paris.",
+        url="https://news.example/cafe",
+        publisher="Daily Cafe",
+        published_at="2026-01-05T00:00:00Z",
+    )
+    filtered = rerank_evidence_passages(
+        [(off_topic_claim, 0.8)],
+        [off_topic_cand],
+        nli_classifier=nli,
+        sentence_embedder=_LowBertEmbedder(),
+    )
+    assert all(p.stance == "related" for p in filtered)
+
+
+def test_nlp_service_guards_untranslated_urdu_and_verify_persists_report(tmp_path: Path) -> None:
+    """Raw Urdu script is not scored by English RoBERTa; /verify persists into /analyses."""
+    from app.dependencies import (
+        get_geolocation_service,
+        get_verification_service,
+    )
+    from app.dependencies.services import get_urdu_translator
+
+    from ai.nlp.config import NLPConfig
+    from ai.nlp.inference.service import NLPService
+
+    reg_file = tmp_path / "empty_reg.yaml"
+    reg_file.write_text("schema_version: '1.0'\nmodels: {}\n", encoding="utf-8")
+
+    class _NeverCallEnglishClassifier:
+        def predict(self, *_args: object, **_kwargs: object) -> object:
+            raise AssertionError("English RoBERTa classifier must not score raw Urdu script")
+
+    nlp_svc = NLPService(
+        NLPConfig(registry_path=reg_file),
+        credibility_classifier=_NeverCallEnglishClassifier(),  # type: ignore[arg-type]
+    )
+    urdu_res = nlp_svc.analyze(
+        user_text=(
+            "پاکستان میں پیٹرول کی قیمتوں میں کمی کا اعلان کیا گیا ہے "
+            "اور تمام شہروں میں نئی قیمتیں نافذ ہیں"
+        )
+    )
+    assert urdu_res.status == ModuleStatus.INSUFFICIENT_INPUT
+    assert "untranslated_urdu_input" in urdu_res.warnings
+
+    settings = Settings(
+        _env_file=None,
+        database_url=f"sqlite:///{(tmp_path / 'verify_persist.db').as_posix()}",
+        model_registry_path=str(reg_file),
+        geocoder_allow_live=False,
+        verification_allow_live=True,
+    )
+
+    def _wiki_only(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "query": {
+                    "pages": [
+                        {
+                            "title": "Islamabad",
+                            "fullurl": "https://en.wikipedia.org/wiki/Islamabad",
+                            "extract": "Islamabad is the capital city of Pakistan.",
+                        }
+                    ]
+                }
+            },
+        )
+
+    class _UrduAwareGeo:
+        def __init__(self) -> None:
+            self.seen: list[str | None] = []
+
+        def analyze(self, *, user_text: str | None = None, **_kwargs: object) -> GeolocationResult:
+            self.seen.append(user_text)
+            return GeolocationResult(status=ModuleStatus.MISSING_RESULTS)
+
+    class _TranslatorStub:
+        def is_available(self) -> bool:
+            return True
+
+        def translate_texts(self, texts: list[str]) -> list[str]:
+            return ["Petrol prices were reduced in Pakistan." for _ in texts]
+
+    app = create_app(settings)
+    Base.metadata.create_all(get_engine(settings))
+    svc = EvidenceVerificationService(
+        enable_google_fact_check=False,
+        enable_claimbuster=False,
+        enable_newsapi=False,
+        enable_open_news_rag=False,
+        enable_wikipedia_rag=True,
+        urdu_translator=_TranslatorStub(),
+        client_factory=lambda: httpx.Client(transport=httpx.MockTransport(_wiki_only)),
+    )
+    geo_spy = _UrduAwareGeo()
+    app.dependency_overrides[get_verification_service] = lambda: svc
+    app.dependency_overrides[get_geolocation_service] = lambda: geo_spy
+    app.dependency_overrides[get_urdu_translator] = lambda: _TranslatorStub()
+
+    try:
+        with TestClient(app) as client:
+            resp = client.post(
+                "/api/v1/verify",
+                json={"claim": "Is Islamabad the capital of Pakistan?"},
+            )
+            assert resp.status_code == 200, resp.text
+            body = resp.json()
+            assert body["analysis"] is not None
+            aid = body["analysis"]["analysis_id"]
+            history = client.get("/api/v1/analyses")
+            assert history.status_code == 200
+            assert any(item["analysis_id"] == aid for item in history.json()["items"])
+
+            urdu_resp = client.post(
+                "/api/v1/verify",
+                json={"claim": "پاکستان میں پیٹرول کی قیمتوں میں کمی کا اعلان کیا گیا ہے"},
+            )
+            assert urdu_resp.status_code == 200
+            assert any("Pakistan" in (item or "") for item in geo_spy.seen)
+    finally:
+        dispose_engine()
+
+
+def test_stance_guards_handle_continuity_negation_metrics_allegations_and_fact_verdicts() -> None:
+    """Verify continuity refutations, numeric conflicts, allegations, and verdicts."""
+    from app.services.rag_retrieval import apply_factual_stance_guards, classify_stance
+
+    # Continuity negation ("ceased since YYYY" refuted by later continued year)
+    cont_claim = "The factory has ceased coal burning completely since 2021."
+    cont_passage = (
+        "Industrial audits found the facility continued burning coal throughout 2022 and 2023."
+    )
+    heur_cont = classify_stance(cont_claim, cont_passage)
+    assert heur_cont == "contradicting"
+    assert (
+        apply_factual_stance_guards(
+            cont_claim,
+            cont_passage,
+            title=cont_passage,
+            stance=heur_cont,
+        )
+        == "contradicting"
+    )
+
+    # Preventive avoidance ("avoided a strike" corroborated by "did not call a strike")
+    assert (
+        classify_stance(
+            "The railway union avoided a strike after reaching a midnight agreement.",
+            "Union leaders did not call a strike after signing an eleventh-hour wage "
+            "settlement at midnight.",
+        )
+        == "corroborating"
+    )
+
+    # Incompatible single metric on tightly overlapping subject vs unrelated numbers
+    assert (
+        classify_stance(
+            "The bridge span stretches 12 kilometers across the strait.",
+            "Civil engineering blueprints list the bridge span's exact length as 3.2 kilometers.",
+        )
+        == "contradicting"
+    )
+    assert (
+        classify_stance(
+            "Government oil revenue in Nigeria dropped by 60 percent this quarter.",
+            "According to telecom surveys, only 12 percent of rural households had "
+            "broadband access in 2022.",
+        )
+        == "related"
+    )
+
+    # Defense counsel statements & compound omission remain uncorroborated ("related")
+    counsel_claim = "The suspect denied ever visiting Karachi before 2025."
+    counsel_passage = "The suspect never set foot in Karachi prior to 2025, defense counsel stated."
+    assert (
+        apply_factual_stance_guards(
+            counsel_claim,
+            counsel_passage,
+            title=counsel_passage,
+            stance=classify_stance(counsel_claim, counsel_passage),
+        )
+        == "related"
+    )
+    assert (
+        classify_stance(
+            "Dawn reported that Karachi port handled record cargo and waived all customs "
+            "duties in May.",
+            "Dawn reported that Karachi port terminal volume increased during May.",
+        )
+        == "related"
+    )
+
+    # True fact-check verdict anchored on primary capitalized subject
+    fc_claim = "Kamala Harris failed the California bar exam on her first attempt."
+    fc_title = (
+        "Fact check: Claim about Kamala Harris and Amy Coney Barrett legal "
+        "backgrounds is TRUE - USA TODAY"
+    )
+    assert (
+        apply_factual_stance_guards(
+            fc_claim,
+            fc_title,
+            title=fc_title,
+            stance="related",
+        )
+        == "corroborating"
+    )

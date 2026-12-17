@@ -35,6 +35,7 @@ weight_decay: 0.01
 warmup_ratio: 0.08
 grad_clip: 1.0
 label_smoothing: 0.03
+# train_classifier.py uses bf16 when supported and safe fp32 on T4 for DeBERTa-v3.
 use_amp: true
 freeze_encoder_layers: 0
 seed: 42

@@ -1,8 +1,10 @@
 # Operations runbook
 
 Check the API liveness route for process availability and the readiness route for database
-connectivity and model registry metadata. Use a staged synthetic investigation to check
-inference and evidence flow. Correlate support incidents with `X-Request-ID` and structured
+connectivity, registry metadata and the release inference check. In staging and production,
+HTTP 503 with `checks.inference=unavailable` blocks traffic. Check the release preflight,
+artifact hashes and startup logs, then restart once the cause is resolved. Use a staged
+synthetic investigation to check OCR and live evidence flow separately. Correlate support incidents with `X-Request-ID` and structured
 logs. Restrict log access and avoid using customer claims in operator probes.
 
 | Symptom | Check and response |

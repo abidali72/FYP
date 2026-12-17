@@ -15,6 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from ai.audio.transcription import AudioTranscriptionResult, is_predictive, transcribe_video_audio
+from ai.nlp.inference.urdu_translator import UrduTranslatorProtocol, contains_urdu_script
 from ai.nlp.preprocessing.text import count_alphabetic_tokens, normalize_text
 from app.core.config import Settings
 from app.core.exceptions import (
@@ -236,6 +237,137 @@ def _merge_verification_findings(
     return fusion_res.model_copy(update={"key_findings": merged})
 
 
+def _select_fusion_service(
+    base_fusion: FusionServiceProtocol,
+    *,
+    vision: VisionResult | None,
+) -> FusionServiceProtocol:
+    """Prioritize visual forensics when strong AI-synthesis or deepfake cues are detected."""
+    if vision is None or vision.status not in _PREDICTIVE_STATUSES:
+        return base_fusion
+    if not hasattr(base_fusion, "with_weights"):
+        return base_fusion
+
+    v_score = vision.visual_risk_score or 0.0
+    d_score = (vision.deepfake.deepfake_score if vision.deepfake else None) or 0.0
+    is_synth = bool(vision.manipulation and vision.manipulation.is_synthetic_suspected)
+
+    if v_score >= 0.78 or d_score >= 0.78:
+        return base_fusion.with_weights(nlp_weight=0.18, vision_weight=0.72, ocr_weight=0.10)
+    if v_score >= 0.65 or d_score >= 0.65 or is_synth:
+        return base_fusion.with_weights(nlp_weight=0.25, vision_weight=0.65, ocr_weight=0.10)
+    return base_fusion
+
+
+def _enrich_media_and_news_guidance(
+    fusion_res: FusionResult,
+    *,
+    input_type: InputType,
+    vision: VisionResult | None,
+    nlp: NLPResult | None,
+    verification: EvidenceVerificationResult,
+) -> FusionResult:
+    """Add plain-language media-vs-news guidance so users clearly spot fake media with news."""
+    if vision is None or vision.status not in _PREDICTIVE_STATUSES:
+        return fusion_res
+
+    is_video = input_type == InputType.VIDEO
+    media_noun = "video" if is_video else "image"
+    v_score = vision.visual_risk_score or 0.0
+    m_score = (vision.manipulation.manipulation_score if vision.manipulation else None) or 0.0
+    d_score = (vision.deepfake.deepfake_score if vision.deepfake else None) or 0.0
+    is_synth = bool(vision.manipulation and vision.manipulation.is_synthetic_suspected)
+    ai_meta = bool(
+        vision.exif and any("AI-generation or C2PA" in note for note in vision.exif.anomaly_notes)
+    )
+
+    if ai_meta:
+        media_cue = (
+            f"Explicit AI-generator or C2PA provenance metadata was found in this {media_noun}"
+        )
+        media_high = True
+    elif d_score >= 0.65 and d_score >= m_score:
+        media_cue = (
+            f"Strong facial deepfake indicators ({round(d_score * 100)}%) "
+            f"detected in this {media_noun}"
+        )
+        media_high = True
+    elif m_score >= 0.65 or v_score >= 0.65 or is_synth:
+        pct = round(max(v_score, m_score) * 100)
+        media_cue = (
+            f"Strong AI-generated or synthetic manipulation indicators ({pct}%) "
+            f"detected in this {media_noun}"
+        )
+        media_high = True
+    elif v_score >= 0.45:
+        media_cue = (
+            f"Moderate visual anomalies ({round(v_score * 100)}%) "
+            f"detected in this {media_noun}; review frames/ELA"
+        )
+        media_high = False
+    else:
+        media_cue = (
+            f"No strong visual AI-generation or deepfake artifacts ({round(v_score * 100)}%) "
+            f"detected in this {media_noun}"
+        )
+        media_high = False
+
+    has_nlp = (
+        nlp is not None
+        and nlp.status in _PREDICTIVE_STATUSES
+        and nlp.credibility is not None
+        and nlp.credibility.risk_score is not None
+    )
+    nlp_score = (
+        nlp.credibility.risk_score
+        if (
+            nlp is not None
+            and nlp.credibility is not None
+            and nlp.credibility.risk_score is not None
+        )
+        else 0.0
+    )
+    verdict = verification.overall_verdict
+
+    if verdict == "refuted":
+        news_cue = "retrieved fact-check/news sources contradict or refute the accompanying claim"
+    elif verdict == "contested":
+        news_cue = "retrieved external sources disagree on the accompanying claim"
+    elif verdict == "supported":
+        news_cue = "retrieved external sources corroborate parts of the accompanying news claim"
+    elif has_nlp and nlp_score >= 0.65:
+        news_cue = (
+            "accompanying news/caption wording shows elevated linguistic risk "
+            f"({round(nlp_score * 100)}%)"
+        )
+    elif has_nlp:
+        news_cue = (
+            f"accompanying news/caption reads neutrally ({round(nlp_score * 100)}% text risk), "
+            "but external verification is limited"
+        )
+    else:
+        news_cue = "no accompanying news claim or caption text was analyzed"
+
+    added_findings: list[str] = [f"Media authenticity check: {media_cue}."]
+    if media_high:
+        added_findings.append(
+            f"Media + news guidance: {media_cue}, while {news_cue}. "
+            f"Do not rely on this {media_noun} as authentic documentary proof — "
+            "even if the paired text sounds credible."
+        )
+    elif verdict in {"refuted", "contested"} or (has_nlp and nlp_score >= 0.65):
+        added_findings.append(
+            f"Media + news guidance: {media_cue}, while {news_cue}. "
+            f"Watch for real or unflagged visuals reused alongside misleading or unverified news."
+        )
+
+    merged = list(dict.fromkeys([*added_findings, *fusion_res.key_findings]))[:10]
+    updated_summary = fusion_res.summary
+    if fusion_res.status in _PREDICTIVE_STATUSES and media_high and updated_summary:
+        updated_summary = f"{media_cue}; {news_cue}. " + updated_summary
+    return fusion_res.model_copy(update={"key_findings": merged, "summary": updated_summary})
+
+
 def _determine_analysis_status(
     *,
     nlp: NLPResult | None,
@@ -270,6 +402,7 @@ class AnalysisOrchestrator:
         verification_service: EvidenceVerificationService | None = None,
         session_provider: Callable[[], AbstractContextManager[Session]] | None = None,
         sentence_embedder: object | None = None,
+        urdu_translator: UrduTranslatorProtocol | None = None,
     ) -> None:
         self._settings = settings
         self._nlp = nlp_service
@@ -287,6 +420,7 @@ class AnalysisOrchestrator:
         )
         self._verification = verification_service or EvidenceVerificationService(
             timeout_seconds=settings.verification_timeout_seconds,
+            low_memory_inference=settings.low_memory_inference,
             enable_google_fact_check=settings.enable_google_fact_check,
             google_fact_check_api_key=(
                 settings.google_fact_check_api_key.get_secret_value()
@@ -311,7 +445,10 @@ class AnalysisOrchestrator:
             cache_ttl_seconds=settings.verification_cache_ttl_seconds,
             cache_max_entries=settings.verification_cache_max_entries,
             publisher_scraper=(
-                PublisherNewsScraper(timeout_seconds=settings.verification_timeout_seconds)
+                PublisherNewsScraper(
+                    timeout_seconds=settings.verification_timeout_seconds,
+                    low_memory_inference=settings.low_memory_inference,
+                )
                 if settings.verification_allow_live and settings.enable_open_news_rag
                 else None
             ),
@@ -322,6 +459,35 @@ class AnalysisOrchestrator:
             if sentence_embedder is not None
             else getattr(self._verification, "_sentence_embedder", None)
         )
+        self._urdu_translator: UrduTranslatorProtocol | None = (
+            urdu_translator
+            if urdu_translator is not None
+            else getattr(self._verification, "_urdu_translator", None)
+        )
+
+    def _translate_for_nlp_if_urdu(self, text: str | None) -> tuple[str | None, bool]:
+        """Translate Urdu-script text to English for NLP/Geo while leaving non-Urdu unchanged."""
+        if not text or not contains_urdu_script(text):
+            return text, False
+        translator = self._urdu_translator
+        if translator is None or not translator.is_available():
+            return text, False
+
+        def _on_translation_failure(exc: Exception) -> list[str]:
+            logger.warning(
+                "Urdu-to-English translation skipped after error.",
+                extra={"error_type": type(exc).__name__},
+            )
+            return []
+
+        translated = _run_with_timeout(
+            lambda: translator.translate_texts([text]),
+            timeout_seconds=min(self._settings.module_timeout_seconds, 45.0),
+            on_failure=_on_translation_failure,
+        )
+        if translated and translated[0].strip() and translated[0].strip() != text.strip():
+            return translated[0].strip(), True
+        return text, False
 
     def _run_verification_safely(
         self,
@@ -330,6 +496,7 @@ class AnalysisOrchestrator:
         title: str | None = None,
         entities: Sequence[NamedEntity] | None = None,
         source_url: str | None = None,
+        skip_cache: bool = False,
     ) -> EvidenceVerificationResult:
         return _run_with_timeout(
             lambda: self._verification.verify(
@@ -337,6 +504,7 @@ class AnalysisOrchestrator:
                 title=title,
                 entities=entities,
                 source_url=source_url,
+                skip_cache=skip_cache,
             ),
             timeout_seconds=self._settings.verification_timeout_seconds,
             on_failure=_fallback_verification,
@@ -359,6 +527,7 @@ class AnalysisOrchestrator:
             mime_type=declared_mime,
             file_stem=str(analysis_id),
         ) as (staged_path, artifact_dir):
+            stage_deadline = time.perf_counter() + mod_timeout
             pool = ThreadPoolExecutor(max_workers=2)
             vis_future = pool.submit(
                 self._vision.analyze,
@@ -374,16 +543,15 @@ class AnalysisOrchestrator:
                 input_type=input_type,
                 declared_mime_type=declared_mime,
             )
-            stage_deadline = time.perf_counter() + mod_timeout
             try:
                 vision_res = _await_future(
                     vis_future,
-                    timeout_seconds=max(0.005, stage_deadline - time.perf_counter()),
+                    timeout_seconds=max(0.0, stage_deadline - time.perf_counter()),
                     on_failure=lambda exc: _fallback_vision(exc, sampled_frames=1),
                 )
                 ocr_res = _await_future(
                     ocr_future,
-                    timeout_seconds=max(0.005, stage_deadline - time.perf_counter()),
+                    timeout_seconds=max(0.0, stage_deadline - time.perf_counter()),
                     on_failure=lambda exc: _fallback_ocr(exc, frames_sampled=1),
                 )
             finally:
@@ -424,6 +592,27 @@ class AnalysisOrchestrator:
             if hit is None or not hit.report_payload:
                 return None
             parsed = AnalysisResponse.model_validate(hit.report_payload)
+            # A transient failure must not become the permanent result for this input.
+            results = parsed.results
+            if any(
+                module is not None and module.status == ModuleStatus.FAILURE
+                for module in (results.nlp, results.vision, results.ocr, results.geolocation)
+            ):
+                return None
+            verification = results.verification
+            if (
+                verification is not None
+                and all(
+                    source.status == "error"
+                    for source in (
+                        verification.news_coverage,
+                        verification.fact_check,
+                        verification.claimbuster,
+                    )
+                )
+                and not verification.evidence_passages
+            ):
+                return None
             return parsed.model_copy(update={"cached": True})
 
     def _persist_module_result(
@@ -636,17 +825,22 @@ class AnalysisOrchestrator:
 
         mod_timeout = self._settings.module_timeout_seconds
         _raise_if_cancelled(cancel_event)
+        nlp_input_text, was_urdu_translated = self._translate_for_nlp_if_urdu(cleaned_text)
         nlp_res = _run_with_timeout(
-            lambda: self._nlp.analyze(user_text=cleaned_text, ocr_text=None),
+            lambda: self._nlp.analyze(user_text=nlp_input_text, ocr_text=None),
             timeout_seconds=mod_timeout,
             on_failure=_fallback_nlp,
         )
+        if was_urdu_translated and "translated_urdu_input_for_nlp" not in nlp_res.warnings:
+            nlp_res = nlp_res.model_copy(
+                update={"warnings": [*nlp_res.warnings, "translated_urdu_input_for_nlp"]}
+            )
         _raise_if_cancelled(cancel_event)
         passed_entities = nlp_res.entities if nlp_res.sub_models else None
         geo_res = _run_with_timeout(
             lambda: self._geo.analyze(
                 entities=passed_entities,
-                user_text=cleaned_text,
+                user_text=nlp_input_text,
                 ocr_text=None,
                 exif_gps=None,
             ),
@@ -656,7 +850,8 @@ class AnalysisOrchestrator:
         _raise_if_cancelled(cancel_event)
 
         verification_res = self._run_verification_safely(
-            text=cleaned_text,
+            text=nlp_input_text if was_urdu_translated else cleaned_text,
+            skip_cache=request.skip_cache,
             entities=passed_entities,
         )
         _raise_if_cancelled(cancel_event)
@@ -883,6 +1078,7 @@ class AnalysisOrchestrator:
         combined_text = " ".join(p for p in (cleaned_caption, forwarded_ocr) if p).strip() or None
         verification_res = self._run_verification_safely(
             text=combined_text,
+            skip_cache=skip_cache,
             entities=passed_entities,
         )
         _raise_if_cancelled(cancel_event)
@@ -892,7 +1088,8 @@ class AnalysisOrchestrator:
             ocr_res=ocr_res,
             sentence_embedder=self._sentence_embedder,
         )
-        fusion_res = self._fusion.fuse(
+        fusion_service = _select_fusion_service(self._fusion, vision=vision_res)
+        fusion_res = fusion_service.fuse(
             nlp=nlp_res,
             vision=vision_res,
             ocr=ocr_res,
@@ -901,6 +1098,13 @@ class AnalysisOrchestrator:
             ocr_text_analyzed_by_nlp=ocr_in_nlp,
         )
         fusion_res = _merge_verification_findings(fusion_res, verification_res)
+        fusion_res = _enrich_media_and_news_guidance(
+            fusion_res,
+            input_type=input_type,
+            vision=vision_res,
+            nlp=nlp_res,
+            verification=verification_res,
+        )
         _raise_if_cancelled(cancel_event)
         self._raise_if_total_inference_failure(
             analysis_id=analysis_id,
@@ -1119,6 +1323,10 @@ class AnalysisOrchestrator:
                 )
 
             frame_count = len(bundle.frames)
+            media_dir = self._settings.resolve_repo_path(self._settings.media_storage_dir)
+            frames_dir = media_dir / "frames" / str(analysis_id)
+            frames_url_prefix = f"/media/frames/{analysis_id}"
+            stage_deadline = time.perf_counter() + mod_timeout
             pool = ThreadPoolExecutor(max_workers=3)
             vis_future = pool.submit(
                 self._vision.analyze,
@@ -1126,7 +1334,8 @@ class AnalysisOrchestrator:
                 input_type=InputType.VIDEO,
                 declared_mime_type=declared_mime,
                 shared_frames=bundle.frames,
-                artifact_output_dir=artifact_dir,
+                artifact_output_dir=frames_dir,
+                artifact_url_prefix=frames_url_prefix,
             )
             ocr_future = pool.submit(
                 self._ocr.extract,
@@ -1143,21 +1352,20 @@ class AnalysisOrchestrator:
                 download_root=self._settings.audio_transcription_download_root,
                 timeout_seconds=self._settings.audio_transcription_timeout_seconds,
             )
-            stage_deadline = time.perf_counter() + mod_timeout
             try:
                 vision_res = _await_future(
                     vis_future,
-                    timeout_seconds=max(0.005, stage_deadline - time.perf_counter()),
+                    timeout_seconds=max(0.0, stage_deadline - time.perf_counter()),
                     on_failure=lambda exc: _fallback_vision(exc, sampled_frames=frame_count),
                 )
                 ocr_res = _await_future(
                     ocr_future,
-                    timeout_seconds=max(0.005, stage_deadline - time.perf_counter()),
+                    timeout_seconds=max(0.0, stage_deadline - time.perf_counter()),
                     on_failure=lambda exc: _fallback_ocr(exc, frames_sampled=frame_count),
                 )
                 audio_res = _await_future(
                     audio_future,
-                    timeout_seconds=max(0.005, stage_deadline - time.perf_counter()),
+                    timeout_seconds=max(0.0, stage_deadline - time.perf_counter()),
                     on_failure=_fallback_audio,
                 )
             finally:
@@ -1207,6 +1415,7 @@ class AnalysisOrchestrator:
         combined_text = " ".join(p for p in (cleaned_caption, media_text) if p).strip() or None
         verification_res = self._run_verification_safely(
             text=combined_text,
+            skip_cache=skip_cache,
             entities=passed_entities,
         )
         _raise_if_cancelled(cancel_event)
@@ -1216,7 +1425,8 @@ class AnalysisOrchestrator:
             ocr_res=ocr_res,
             sentence_embedder=self._sentence_embedder,
         )
-        fusion_res = self._fusion.fuse(
+        fusion_service = _select_fusion_service(self._fusion, vision=vision_res)
+        fusion_res = fusion_service.fuse(
             nlp=nlp_res,
             vision=vision_res,
             ocr=ocr_res,
@@ -1225,6 +1435,13 @@ class AnalysisOrchestrator:
             ocr_text_analyzed_by_nlp=ocr_in_nlp,
         )
         fusion_res = _merge_verification_findings(fusion_res, verification_res)
+        fusion_res = _enrich_media_and_news_guidance(
+            fusion_res,
+            input_type=InputType.VIDEO,
+            vision=vision_res,
+            nlp=nlp_res,
+            verification=verification_res,
+        )
         _raise_if_cancelled(cancel_event)
         self._raise_if_total_inference_failure(
             analysis_id=analysis_id,
@@ -1592,11 +1809,18 @@ class AnalysisOrchestrator:
 
         forwarded_ocr = select_forwardable_ocr_text(ocr_res) if hero is not None else None
         _raise_if_cancelled(cancel_event)
+        nlp_input_text, was_urdu_translated = self._translate_for_nlp_if_urdu(
+            fetched.extracted_text
+        )
         nlp_res = _run_with_timeout(
-            lambda: self._nlp.analyze(user_text=fetched.extracted_text, ocr_text=forwarded_ocr),
+            lambda: self._nlp.analyze(user_text=nlp_input_text, ocr_text=forwarded_ocr),
             timeout_seconds=mod_timeout,
             on_failure=_fallback_nlp,
         )
+        if was_urdu_translated and "translated_urdu_input_for_nlp" not in nlp_res.warnings:
+            nlp_res = nlp_res.model_copy(
+                update={"warnings": [*nlp_res.warnings, "translated_urdu_input_for_nlp"]}
+            )
         _raise_if_cancelled(cancel_event)
         ocr_in_nlp = bool(forwarded_ocr and nlp_res.status in _PREDICTIVE_STATUSES)
         exif_gps = vision_res.exif.gps if (vision_res.exif and vision_res.exif.gps) else None
@@ -1604,7 +1828,7 @@ class AnalysisOrchestrator:
         geo_res = _run_with_timeout(
             lambda: self._geo.analyze(
                 entities=passed_entities,
-                user_text=fetched.extracted_text,
+                user_text=nlp_input_text,
                 ocr_text=forwarded_ocr,
                 exif_gps=exif_gps,
             ),
@@ -1613,7 +1837,8 @@ class AnalysisOrchestrator:
         )
         _raise_if_cancelled(cancel_event)
         verification_res = self._run_verification_safely(
-            text=fetched.extracted_text,
+            text=nlp_input_text if was_urdu_translated else fetched.extracted_text,
+            skip_cache=request.skip_cache,
             title=fetched.page_title,
             entities=passed_entities,
             source_url=fetched.final_url,
@@ -1628,7 +1853,11 @@ class AnalysisOrchestrator:
             ocr_res=ocr_res,
             sentence_embedder=self._sentence_embedder,
         )
-        fusion_res = self._fusion.fuse(
+        fusion_service = _select_fusion_service(
+            self._fusion,
+            vision=vision_res if hero is not None else None,
+        )
+        fusion_res = fusion_service.fuse(
             nlp=nlp_res,
             vision=vision_res,
             ocr=ocr_res,
@@ -1637,6 +1866,14 @@ class AnalysisOrchestrator:
             ocr_text_analyzed_by_nlp=ocr_in_nlp,
         )
         fusion_res = _merge_verification_findings(fusion_res, verification_res)
+        if hero is not None:
+            fusion_res = _enrich_media_and_news_guidance(
+                fusion_res,
+                input_type=InputType.URL,
+                vision=vision_res,
+                nlp=nlp_res,
+                verification=verification_res,
+            )
         _raise_if_cancelled(cancel_event)
         self._raise_if_total_inference_failure(
             analysis_id=analysis_id,
@@ -1745,6 +1982,120 @@ class AnalysisOrchestrator:
             worker=self._execute_url_sync,
             request=request,
         )
+
+    async def persist_verification_investigation(
+        self,
+        *,
+        claim: str,
+        title: str | None,
+        verification: EvidenceVerificationResult,
+        geolocation: GeolocationResult | None,
+    ) -> AnalysisResponse | None:
+        """Persist a standalone claim/question check so History, Overview, and Map reflect it."""
+        if self._settings.get_database_url() is None and self._session_provider is None:
+            return None
+        try:
+            return await asyncio.to_thread(
+                self._persist_verification_sync,
+                claim=claim,
+                title=title,
+                verification=verification,
+                geolocation=geolocation,
+            )
+        except Exception as exc:
+            logger.debug(
+                "Standalone verification persistence skipped cleanly.",
+                extra={"error_type": type(exc).__name__},
+            )
+            return None
+
+    def _persist_verification_sync(
+        self,
+        *,
+        claim: str,
+        title: str | None,
+        verification: EvidenceVerificationResult,
+        geolocation: GeolocationResult | None,
+    ) -> AnalysisResponse:
+        from shared.contracts.enums import RiskTier
+
+        analysis_id = uuid4()
+        key_findings = build_verification_key_findings(verification)
+        summary = (
+            verification.grounded_summary
+            or verification.status_reason
+            or "External evidence investigation completed."
+        )[:2000]
+        fusion_res = FusionResult(
+            status=ModuleStatus.INSUFFICIENT_INPUT,
+            status_reason=(
+                "Standalone claim/question verification without linguistic stylistic scoring."
+            ),
+            overall_risk_score=None,
+            risk_tier=RiskTier.INCONCLUSIVE,
+            assessment_label="insufficient_evidence",
+            summary=summary,
+            evaluated_modalities=[ModalityName.GEOLOCATION] if geolocation is not None else [],
+            unavailable_modalities=[ModalityName.NLP],
+            key_findings=key_findings[:10],
+            processing_ms=verification.processing_ms,
+        )
+        final_status = (
+            AnalysisStatus.COMPLETED
+            if verification.status == "completed"
+            else AnalysisStatus.PARTIAL
+        )
+        with self._open_session() as db:
+            repo = AnalysisRepository(db)
+            created_row = repo.create(
+                analysis_id=analysis_id,
+                input_type=InputType.TEXT,
+                input_text=claim,
+                source_context=title,
+                title_or_snippet=claim[:300],
+            )
+            created_at = created_row.created_at
+            completed_at = max(utc_now(), created_at)
+            response = AnalysisResponse(
+                analysis_id=analysis_id,
+                input_type=InputType.TEXT,
+                status=final_status,
+                results=AnalysisResults(
+                    geolocation=geolocation,
+                    verification=verification,
+                ),
+                final_result=fusion_res,
+                created_at=created_at,
+                completed_at=completed_at,
+                processing_ms=verification.processing_ms,
+                cached=verification.cache_hit,
+                content_sha256=None,
+                error=None,
+            )
+            if geolocation is not None:
+                mod_repo = ModuleResultRepository(db)
+                self._persist_module_result(
+                    mod_repo,
+                    analysis_id=analysis_id,
+                    module_name=ModalityName.GEOLOCATION,
+                    result=geolocation,
+                )
+                ExtractedLocationRepository(db).replace_for_analysis(
+                    analysis_id, geolocation.locations
+                )
+            repo.mark_completed(
+                analysis_id,
+                status=final_status,
+                overall_risk_score=fusion_res.overall_risk_score,
+                risk_tier=fusion_res.risk_tier,
+                confidence=fusion_res.confidence,
+                confidence_level=fusion_res.confidence_level,
+                fusion_payload=fusion_res.model_dump(mode="json"),
+                report_payload=response.model_dump(mode="json"),
+                processing_ms=verification.processing_ms,
+                completed_at=completed_at,
+            )
+            return response
 
     def _list_analyses_sync(self, query: AnalysisHistoryQuery) -> AnalysisHistory:
         reject_null_bytes(query.search, field_name="search")

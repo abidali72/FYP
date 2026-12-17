@@ -78,7 +78,7 @@ def build_averitec_splits() -> dict[str, Any]:
         by_lbl[rec["label"]].append(rec)
     dev_tune: list[dict[str, Any]] = []
     eval_heldout: list[dict[str, Any]] = []
-    for lbl, items in sorted(by_lbl.items()):
+    for _lbl, items in sorted(by_lbl.items()):
         rng.shuffle(items)
         n_tune = max(1, round(len(items) * 0.35))
         dev_tune.extend(items[:n_tune])
@@ -1139,7 +1139,7 @@ def fetch_hf_scifact_ir() -> dict[str, Any]:
         for member in zf.namelist():
             if member.endswith("corpus.jsonl"):
                 raw = zf.read(member).decode("utf-8")
-                rows = [json.loads(l) for l in raw.splitlines() if l.strip()]
+                rows = [json.loads(line) for line in raw.splitlines() if line.strip()]
                 corpus_count = len(rows)
                 with corpus_file.open("w", encoding="utf-8") as f:
                     for row in rows:
@@ -1155,7 +1155,7 @@ def fetch_hf_scifact_ir() -> dict[str, Any]:
                         )
             elif member.endswith("queries.jsonl"):
                 raw = zf.read(member).decode("utf-8")
-                rows = [json.loads(l) for l in raw.splitlines() if l.strip()]
+                rows = [json.loads(line) for line in raw.splitlines() if line.strip()]
                 query_count = len(rows)
                 with queries_file.open("w", encoding="utf-8") as f:
                     for row in rows:

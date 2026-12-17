@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { Outlet, useLocation } from "react-router-dom";
 import { BackendTelemetryContext, useBackendHealth } from "../hooks";
+import { AnalysisHeader } from "./AnalysisHeader";
+import "./AnalysisWorkspace.css";
 import { Header } from "./Header";
 import { Sidebar } from "./Sidebar";
 
@@ -13,6 +15,26 @@ export function DashboardLayout() {
   useEffect(() => {
     setMobileMenuOpen(false);
   }, [location.pathname]);
+
+  if (
+    /^\/(workspace|analyze|intelligence|about|history|account|map|results(?:\/[^/]+)?)\/?$/.test(
+      location.pathname,
+    )
+  ) {
+    return (
+      <BackendTelemetryContext.Provider value={backendHealth}>
+        <div className="aw-shell">
+          <a className="sq-skip" href="#main-content">
+            Skip to main content
+          </a>
+          <AnalysisHeader health={backendHealth} />
+          <main id="main-content" className="aw-main">
+            <Outlet />
+          </main>
+        </div>
+      </BackendTelemetryContext.Provider>
+    );
+  }
 
   return (
     <BackendTelemetryContext.Provider value={backendHealth}>

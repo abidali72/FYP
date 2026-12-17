@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import shutil
@@ -11,10 +12,17 @@ import tempfile
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
-from ai.base.registry import ModelRegistry, RegistryEntry, RegistryError, sha256_file
+from ai.base.registry import (
+    REQUIRED_RELEASE_ROLES,
+    ModelRegistry,
+    RegistryEntry,
+    RegistryError,
+    sha256_file,
+)
 
 logger = logging.getLogger("ai.base.fetch")
 
@@ -61,7 +69,18 @@ def locate_weights_file(model_dir: Path, *, runtime: str | None = None) -> Path 
 
 
 _NTFS_STAGE_EXTENSIONS: frozenset[str] = frozenset(
-    {".json", ".safetensors", ".bin", ".pt", ".onnx", ".txt", ".model"}
+    {
+        ".json",
+        ".safetensors",
+        ".bin",
+        ".pt",
+        ".pth",
+        ".onnx",
+        ".data",
+        ".txt",
+        ".model",
+        ".spm",
+    }
 )
 
 
@@ -224,6 +243,8 @@ def _promote_unpacked_directory(staging_root: Path, entry: RegistryEntry, target
 
     target_dir.mkdir(parents=True, exist_ok=True)
     for item in source_root.iterdir():
+        if item.name in {".cache", ".git", "__pycache__"}:
+            continue
         dest = target_dir / item.name
         if item.is_dir():
             if dest.exists():
@@ -261,7 +282,10 @@ def download_from_signed_url(
         extract_dir.mkdir(parents=True, exist_ok=True)
 
         req = Request(validated_url, headers={"User-Agent": "sentilliQ-model-fetcher/1.0"})
-        with urlopen(req, timeout=timeout_seconds) as resp, download_path.open("wb") as out:
+        with (
+            urlopen(req, timeout=timeout_seconds) as resp,
+            download_path.open("wb") as out,
+        ):
             shutil.copyfileobj(resp, out, length=1024 * 1024)
 
         is_tar = suffix in (".tar.gz", ".tgz") or base_name.lower().endswith(".tar")
@@ -309,22 +333,186 @@ def download_from_hf_repo(
         return _promote_unpacked_directory(staging_dir, entry, target_dir)
 
 
-def _fetch_vision_role(role: str, target_dir: Path) -> None:
+def _fetch_vision_role(role: str, entry: RegistryEntry, target_dir: Path) -> bool:
     from ai.vision.models.download import (
         download_dinov2_manipulation_baseline,
+        download_mediapipe_face_detector,
         download_vit_deepfake_baseline,
         download_yunet_face_detector,
     )
 
     dispatch = {
-        "vision_face_detector": download_yunet_face_detector,
-        "vision_deepfake": download_vit_deepfake_baseline,
-        "vision_manipulation": download_dinov2_manipulation_baseline,
+        (
+            "vision_face_detector",
+            "mediapipe-face-detector",
+        ): download_mediapipe_face_detector,
+        ("vision_face_detector", "yunet-face-detector"): download_yunet_face_detector,
+        (
+            "vision_deepfake",
+            "vit-deepfake-vs-real-baseline",
+        ): download_vit_deepfake_baseline,
+        (
+            "vision_manipulation",
+            "dinov2-forensics-guard-tiny",
+        ): download_dinov2_manipulation_baseline,
     }
-    downloader = dispatch.get(role)
+    downloader = dispatch.get((role, entry.model_id))
     if downloader is None:
-        raise ModelDeliveryError(f"No built-in downloader registered for vision role '{role}'.")
-    downloader(target_dir)
+        return False
+    with tempfile.TemporaryDirectory(prefix="sentilliq-vision-") as tmp:
+        downloader(Path(tmp))
+        _promote_unpacked_directory(Path(tmp), entry, target_dir)
+    return True
+
+
+def _record_fetch_result(
+    role: str,
+    entry: RegistryEntry,
+    *,
+    status: str,
+    weights_path: Path | None,
+) -> ModelFetchResult:
+    return ModelFetchResult(
+        role=role,
+        model_id=entry.model_id,
+        status=status,
+        weights_path=weights_path,
+        sha256=sha256_file(weights_path) if weights_path is not None else None,
+    )
+
+
+_BUILTIN_VISION_DELIVERY: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("vision_face_detector", "mediapipe-face-detector"),
+        ("vision_face_detector", "yunet-face-detector"),
+        ("vision_deepfake", "vit-deepfake-vs-real-baseline"),
+        ("vision_manipulation", "dinov2-forensics-guard-tiny"),
+    }
+)
+_AUTO_HF_BASE_ROLES: frozenset[str] = frozenset(
+    {
+        "verification_nli",
+        "verification_nli_fast",
+        "verification_reranker",
+        "verification_embedder",
+        "urdu_translator",
+    }
+)
+
+
+def _resolve_role_hf_repo(role: str, override: str | None = None) -> str | None:
+    specific = (os.getenv(f"{role.upper()}_HF_REPO") or "").strip()
+    if specific:
+        return specific
+    if role == "nlp_credibility":
+        legacy = (override or os.getenv("NLP_MODEL_HF_REPO") or "").strip()
+        if legacy:
+            return legacy
+    return None
+
+
+def build_release_preflight(
+    registry_path: Path,
+    *,
+    include_vision: bool = True,
+    hf_repo_id: str | None = None,
+    weights_url: str | None = None,
+) -> dict[str, Any]:
+    """Audit registered models, commercial approvals, hashes, and cold-boot delivery sources."""
+    registry = ModelRegistry.load(Path(registry_path))
+    legacy_url = (weights_url or os.getenv("NLP_MODEL_WEIGHTS_URL") or "").strip() or None
+    role_reports: dict[str, dict[str, Any]] = {}
+    required_blockers: list[str] = []
+    cold_boot_blockers: list[str] = []
+    optional_warnings: list[str] = []
+
+    all_roles = list(registry.models.keys())
+    for req_role in REQUIRED_RELEASE_ROLES:
+        if req_role not in registry.models:
+            all_roles.append(req_role)
+
+    for role in all_roles:
+        if not include_vision and role.startswith("vision_"):
+            continue
+        is_required = role in REQUIRED_RELEASE_ROLES
+        entry = registry.get(role)
+        if entry is None:
+            blocker = f"missing_required_role:{role}"
+            required_blockers.append(blocker)
+            cold_boot_blockers.append(blocker)
+            role_reports[role] = {
+                "registered": False,
+                "required_for_release": is_required,
+                "approved_for_release": False,
+                "weights_present": False,
+                "sha256_valid": False,
+                "delivery_source": "none",
+                "blockers": [blocker],
+            }
+            continue
+
+        target_dir = registry.resolve_path(entry)
+        weights_path = locate_weights_file(target_dir, runtime=entry.runtime)
+        weights_present = weights_path is not None
+        sha_valid = bool(
+            weights_path is not None
+            and entry.weights_sha256 is not None
+            and sha256_file(weights_path) == entry.weights_sha256
+        )
+
+        role_url = (os.getenv(f"{role.upper()}_WEIGHTS_URL") or "").strip() or None
+        role_hf_repo = _resolve_role_hf_repo(role, hf_repo_id)
+        if role_url or (role == "nlp_credibility" and legacy_url):
+            delivery_source = "env_weights_url"
+        elif role_hf_repo:
+            delivery_source = "env_hf_repo"
+        elif (role, entry.model_id) in _BUILTIN_VISION_DELIVERY:
+            delivery_source = "builtin_vision"
+        elif role in _AUTO_HF_BASE_ROLES and entry.base_model:
+            delivery_source = "upstream_base_model"
+        elif sha_valid:
+            delivery_source = "local_only"
+        else:
+            delivery_source = "none"
+
+        blockers: list[str] = []
+        if not entry.approved_for_release:
+            blockers.append(f"unapproved_or_missing_license:{role}")
+        if weights_present and entry.weights_sha256 and not sha_valid:
+            blockers.append(f"sha256_mismatch:{role}")
+        if not sha_valid and delivery_source in {"none", "local_only"}:
+            blockers.append(f"missing_cold_start_delivery:{role}")
+
+        if is_required:
+            required_blockers.extend(blockers)
+            if delivery_source in {"none", "local_only"}:
+                cold_boot_blockers.append(f"unconfigured_remote_delivery:{role}")
+        elif blockers:
+            optional_warnings.extend(blockers)
+
+        role_reports[role] = {
+            "registered": True,
+            "model_id": entry.model_id,
+            "version": entry.version,
+            "required_for_release": is_required,
+            "commercial_use_approved": entry.commercial_use_approved,
+            "approved_for_release": entry.approved_for_release,
+            "license": entry.license,
+            "weights_present": weights_present,
+            "sha256_valid": sha_valid,
+            "delivery_source": delivery_source,
+            "blockers": blockers,
+        }
+
+    return {
+        "registry_path": str(Path(registry_path).resolve()),
+        "release_ready": len(required_blockers) == 0,
+        "cold_boot_ready": len(cold_boot_blockers) == 0,
+        "required_blockers": required_blockers,
+        "cold_boot_blockers": cold_boot_blockers,
+        "optional_warnings": optional_warnings,
+        "roles": role_reports,
+    }
 
 
 def ensure_registered_models(
@@ -336,6 +524,7 @@ def ensure_registered_models(
     strict: bool = False,
     include_vision: bool = True,
     force_redownload: bool = False,
+    release: bool = False,
 ) -> list[ModelFetchResult]:
     """Verify and, if configured, download weights for registered models against registry.yaml.
 
@@ -343,7 +532,9 @@ def ensure_registered_models(
     unless force_redownload=True is explicitly requested.
     """
     registry = ModelRegistry.load(Path(registry_path))
-    resolved_hf_repo = (hf_repo_id or os.getenv("NLP_MODEL_HF_REPO") or "").strip() or None
+    if release:
+        registry.require_release_models()
+        registry = registry.approved_only()
     resolved_hf_token = (
         hf_token or os.getenv("HF_TOKEN") or os.getenv("HUGGING_FACE_HUB_TOKEN") or ""
     ).strip() or None
@@ -359,71 +550,48 @@ def ensure_registered_models(
         if existing_weights is not None and not force_redownload:
             verified_path = verify_entry_weights(registry, role)
             results.append(
-                ModelFetchResult(
-                    role=role,
-                    model_id=entry.model_id,
-                    status="verified",
-                    weights_path=verified_path,
-                    sha256=sha256_file(verified_path),
-                )
+                _record_fetch_result(role, entry, status="verified", weights_path=verified_path)
             )
             continue
 
-        if role.startswith("vision_"):
-            _fetch_vision_role(role, target_dir)
+        role_url = (os.getenv(f"{role.upper()}_WEIGHTS_URL") or "").strip()
+        if role_url:
+            if not entry.weights_sha256 or urlparse(role_url).scheme != "https":
+                raise ModelDeliveryError(f"{role} delivery requires HTTPS and a registry SHA-256.")
+            fetched_path = download_from_signed_url(entry, target_dir, role_url)
+            results.append(
+                _record_fetch_result(role, entry, status="downloaded", weights_path=fetched_path)
+            )
+            continue
+
+        role_hf_repo = _resolve_role_hf_repo(role, hf_repo_id)
+        if role_hf_repo is not None:
+            fetched_path = download_from_hf_repo(
+                entry,
+                target_dir,
+                role_hf_repo,
+                hf_token=resolved_hf_token,
+            )
+            results.append(
+                _record_fetch_result(role, entry, status="downloaded", weights_path=fetched_path)
+            )
+            continue
+
+        if role.startswith("vision_") and _fetch_vision_role(role, entry, target_dir):
             verified_path = verify_entry_weights(registry, role)
             results.append(
-                ModelFetchResult(
-                    role=role,
-                    model_id=entry.model_id,
-                    status="downloaded",
-                    weights_path=verified_path,
-                    sha256=sha256_file(verified_path),
-                )
+                _record_fetch_result(role, entry, status="downloaded", weights_path=verified_path)
             )
             continue
 
-        if role == "nlp_credibility":
-            if resolved_hf_repo is not None:
-                fetched_path = download_from_hf_repo(
-                    entry,
-                    target_dir,
-                    resolved_hf_repo,
-                    hf_token=resolved_hf_token,
-                )
-                results.append(
-                    ModelFetchResult(
-                        role=role,
-                        model_id=entry.model_id,
-                        status="downloaded",
-                        weights_path=fetched_path,
-                        sha256=sha256_file(fetched_path),
-                    )
-                )
-                continue
-            if resolved_url is not None:
-                fetched_path = download_from_signed_url(entry, target_dir, resolved_url)
-                results.append(
-                    ModelFetchResult(
-                        role=role,
-                        model_id=entry.model_id,
-                        status="downloaded",
-                        weights_path=fetched_path,
-                        sha256=sha256_file(fetched_path),
-                    )
-                )
-                continue
+        if role == "nlp_credibility" and resolved_url is not None:
+            fetched_path = download_from_signed_url(entry, target_dir, resolved_url)
+            results.append(
+                _record_fetch_result(role, entry, status="downloaded", weights_path=fetched_path)
+            )
+            continue
 
-        if (
-            role
-            in {
-                "verification_nli",
-                "verification_nli_fast",
-                "verification_reranker",
-                "verification_embedder",
-            }
-            and entry.base_model
-        ):
+        if role in _AUTO_HF_BASE_ROLES and entry.base_model:
             fetched_path = download_from_hf_repo(
                 entry,
                 target_dir,
@@ -431,32 +599,18 @@ def ensure_registered_models(
                 hf_token=resolved_hf_token,
             )
             results.append(
-                ModelFetchResult(
-                    role=role,
-                    model_id=entry.model_id,
-                    status="downloaded",
-                    weights_path=fetched_path,
-                    sha256=sha256_file(fetched_path),
-                )
+                _record_fetch_result(role, entry, status="downloaded", weights_path=fetched_path)
             )
             continue
 
         message = (
             f"Weights missing for '{role}' ({entry.model_id}) at '{target_dir}'. "
-            "Configure NLP_MODEL_HF_REPO (+ HF_TOKEN for private repos) or NLP_MODEL_WEIGHTS_URL."
+            f"Configure {role.upper()}_WEIGHTS_URL or {role.upper()}_HF_REPO."
         )
         if strict:
             raise ModelDeliveryError(message)
         logger.warning(message)
-        results.append(
-            ModelFetchResult(
-                role=role,
-                model_id=entry.model_id,
-                status="missing",
-                weights_path=None,
-                sha256=None,
-            )
-        )
+        results.append(_record_fetch_result(role, entry, status="missing", weights_path=None))
 
     return results
 
@@ -482,6 +636,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Signed HTTPS download URL for nlp_credibility (overrides NLP_MODEL_WEIGHTS_URL).",
     )
     parser.add_argument(
+        "--release",
+        action="store_true",
+        default=os.getenv("APP_ENV", "").strip().lower() in {"production", "staging"},
+        help="Require reviewed core models and omit unapproved optional models.",
+    )
+    parser.add_argument(
         "--strict",
         action="store_true",
         help="Fail with non-zero exit if any registered model weights are still missing.",
@@ -495,6 +655,16 @@ def _build_parser() -> argparse.ArgumentParser:
         "--force-redownload",
         action="store_true",
         help="Re-download weights even if present locally.",
+    )
+    parser.add_argument(
+        "--preflight",
+        action="store_true",
+        help="Audit commercial approval, checksums, and cold-boot delivery without downloading.",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit JSON output when running --preflight.",
     )
     return parser
 
@@ -514,12 +684,39 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     args = _build_parser().parse_args(argv)
     registry_path = _resolve_cli_registry_path(args.registry)
+    if args.preflight:
+        report = build_release_preflight(
+            registry_path,
+            include_vision=not args.skip_vision,
+            hf_repo_id=args.hf_repo,
+            weights_url=args.weights_url,
+        )
+        if args.json:
+            print(json.dumps(report, indent=2))
+        else:
+            print(
+                f"Release ready: {report['release_ready']} "
+                f"| Cold boot ready: {report['cold_boot_ready']}"
+            )
+            for role, info in report["roles"].items():
+                print(
+                    f"  - {role}: approved={info['approved_for_release']} "
+                    f"sha_ok={info['sha256_valid']} delivery={info['delivery_source']} "
+                    f"blockers={info['blockers']}"
+                )
+            if report["required_blockers"]:
+                print(f"Required blockers: {report['required_blockers']}")
+            if report["cold_boot_blockers"]:
+                print(f"Cold-boot blockers: {report['cold_boot_blockers']}")
+        return 1 if ((args.release or args.strict) and not report["release_ready"]) else 0
+
     try:
         outcomes = ensure_registered_models(
             registry_path,
             hf_repo_id=args.hf_repo,
             weights_url=args.weights_url,
-            strict=args.strict,
+            strict=args.strict or args.release,
+            release=args.release,
             include_vision=not args.skip_vision,
             force_redownload=args.force_redownload,
         )

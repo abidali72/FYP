@@ -17,6 +17,8 @@ from urllib.parse import parse_qs, quote, urlparse
 
 import httpx
 
+from ai.base.fetch import ModelChecksumError
+from ai.nlp.inference.urdu_translator import UrduTranslatorProtocol, contains_urdu_script
 from app.core.logging import get_logger
 from app.services.news_scraper import PublisherNewsScraper, news_story_key
 from app.services.outbound_http import PublicHTTPTransport, parse_external_xml, read_external_json
@@ -317,11 +319,14 @@ class EvidenceVerificationService:
         nli_classifier: NLIStancePredictorProtocol | None = None,
         sentence_embedder: SentenceEmbedderProtocol | None = None,
         cross_encoder_reranker: CrossEncoderRerankerProtocol | None = None,
+        urdu_translator: UrduTranslatorProtocol | None = None,
         publisher_scraper: PublisherNewsScraper | None = None,
         enable_adaptive_news: bool = False,
         enable_decisive_verdicts: bool = True,
+        low_memory_inference: bool = False,
     ) -> None:
         self._timeout_seconds = max(1.0, float(timeout_seconds))
+        self._low_memory = low_memory_inference
         self._enable_google_fact_check = bool(enable_google_fact_check)
         self._google_fact_check_api_key = (google_fact_check_api_key or "").strip() or None
         self._enable_claimbuster = bool(enable_claimbuster)
@@ -337,6 +342,7 @@ class EvidenceVerificationService:
         self._nli_classifier = nli_classifier
         self._sentence_embedder = sentence_embedder
         self._cross_encoder_reranker = cross_encoder_reranker
+        self._urdu_translator = urdu_translator
         self._publisher_scraper = publisher_scraper
         self._enable_adaptive_news = enable_adaptive_news and self._enable_open_news_rag
         self._cache_lock = Lock()
@@ -371,6 +377,7 @@ class EvidenceVerificationService:
             self._cross_encoder_reranker and self._cross_encoder_reranker.is_available()
         )
         has_embedder = bool(self._sentence_embedder and self._sentence_embedder.is_available())
+        has_urdu = bool(self._urdu_translator and self._urdu_translator.is_available())
         source_sig = (
             f"fc={int(self._enable_google_fact_check and bool(self._google_fact_check_api_key))},"
             f"cb={int(self._enable_claimbuster and bool(self._claimbuster_api_key))},"
@@ -381,7 +388,8 @@ class EvidenceVerificationService:
             f"adaptive={int(self._enable_adaptive_news)},"
             f"nli={int(has_nli)},"
             f"ce={int(has_reranker)},"
-            f"embedder={int(has_embedder)}"
+            f"embedder={int(has_embedder)},"
+            f"urdu={int(has_urdu)}"
         )
         raw = "\n".join(
             [
@@ -1220,7 +1228,7 @@ class EvidenceVerificationService:
                 continue
             if _is_title_only_description(art.title, art.description):
                 targets.append(art)
-            if len(targets) >= 3:
+            if len(targets) >= 5:
                 break
         if not targets:
             return {}
@@ -1412,10 +1420,11 @@ class EvidenceVerificationService:
         initial_query: str,
         source_url: str | None,
         started: float,
+        ranking_reserve: float = 0.0,
     ) -> NewsVerificationSourceResult | None:
         """Make one targeted search when the leading claims lack direct evidence."""
         providers = 3 if self._enable_newsapi and self._newsapi_api_key else 2
-        lookup_budget = providers * min(self._timeout_seconds, 6.0)
+        lookup_budget = providers * min(self._timeout_seconds, 6.0) + ranking_reserve
         if not (
             self._enable_adaptive_news
             and claims
@@ -1554,22 +1563,44 @@ class EvidenceVerificationService:
             elapsed_ms = max(0, int((time.perf_counter() - started) * 1000))
             return cached.model_copy(update={"cache_hit": True, "processing_ms": elapsed_ms})
 
-        claim_title = title if include_title_as_claim else None
+        verify_text = cleaned_text
+        verify_title = title
+        if (
+            (contains_urdu_script(cleaned_text) or contains_urdu_script(title))
+            and self._urdu_translator is not None
+            and self._urdu_translator.is_available()
+        ):
+            try:
+                inputs = [cleaned_text[:1200]] + ([title[:500]] if title else [])
+                translated = self._urdu_translator.translate_texts(inputs)
+                if translated and translated[0].strip():
+                    verify_text = translated[0].strip()
+                if title and len(translated) > 1 and translated[1].strip():
+                    verify_title = translated[1].strip()
+            except ModelChecksumError:
+                raise
+            except Exception as exc:
+                logger.warning(
+                    "Urdu claim translation failed cleanly.",
+                    extra={"error_type": type(exc).__name__},
+                )
+
+        claim_title = verify_title if include_title_as_claim else None
         minimum_claim_chars = 20 if include_title_as_claim else 10
         local_claims = extract_prioritized_claims(
-            cleaned_text,
+            verify_text,
             title=claim_title,
             entities=entities,
             minimum_chars=minimum_claim_chars,
         )
         claim_queries = [claim_text for claim_text, _ in local_claims[:2]]
         news_query, wiki_queries = build_search_queries(
-            cleaned_text, title=title, entities=entities
+            verify_text, title=verify_title, entities=entities
         )
-        lead_claim = claim_queries[0] if claim_queries else (title or news_query)
+        lead_claim = claim_queries[0] if claim_queries else (verify_title or news_query)
 
         with ThreadPoolExecutor(max_workers=5) as pool:
-            cb_future = pool.submit(self._run_claimbuster, cleaned_text)
+            cb_future = pool.submit(self._run_claimbuster, verify_text)
             fc_future = pool.submit(self._run_fact_check, claim_queries)
             news_future = pool.submit(
                 self._run_news,
@@ -1583,7 +1614,7 @@ class EvidenceVerificationService:
                 else None
             )
             publisher_future = (
-                pool.submit(self._publisher_scraper.discover, claim_queries)
+                pool.submit(self._publisher_scraper.discover, claim_queries, original=cleaned_text)
                 if self._publisher_scraper and claim_queries
                 else None
             )
@@ -1594,6 +1625,7 @@ class EvidenceVerificationService:
             knowledge_res = wiki_future.result() if wiki_future is not None else None
             discovered = publisher_future.result() if publisher_future is not None else []
 
+        lookup_finished = time.perf_counter()
         publisher_labels: dict[str, str] = {}
         publisher_passages: dict[str, tuple[str, ...]] = {}
         if self._publisher_scraper and claim_queries:
@@ -1603,7 +1635,7 @@ class EvidenceVerificationService:
 
         external_scores = {c.sentence.lower(): c.score for c in claimbuster_res.top_claims}
         prioritized_claims = extract_prioritized_claims(
-            cleaned_text,
+            verify_text,
             title=claim_title,
             entities=entities,
             external_scores=external_scores or None,
@@ -1636,7 +1668,7 @@ class EvidenceVerificationService:
                 chunks = chunk_extract_passages(
                     wiki_art.extract,
                     max_chars=460,
-                    max_chunks=8,
+                    max_chunks=3 if self._low_memory else 8,
                     overlap_sentences=1,
                 )
                 for chunk in chunks:
@@ -1682,15 +1714,29 @@ class EvidenceVerificationService:
                 publisher_passages.setdefault(url_key, chunks)
 
         add_news_passages(news_res.articles, news_res.provider)
+        ranking_started = time.perf_counter()
+        cluster_coherence: dict[int, float] = {}
         evidence_passages = rerank_evidence_passages(
             prioritized_claims,
             raw_passages,
             entities=entities,
-            limit=8,
+            limit=6 if self._low_memory else 12,
             nli_classifier=self._nli_classifier,
             sentence_embedder=self._sentence_embedder,
             cross_encoder_reranker=self._cross_encoder_reranker,
+            coherence_out=cluster_coherence,
         )
+        ranking_finished = time.perf_counter()
+        logger.info(
+            "Evidence retrieval and initial ranking completed",
+            extra={
+                "lookup_ms": int(1000 * (lookup_finished - started)),
+                "enrichment_ms": int(1000 * (ranking_started - lookup_finished)),
+                "ranking_ms": int(1000 * (ranking_finished - ranking_started)),
+                "candidate_count": len(raw_passages),
+            },
+        )
+        # A follow-up can trigger a second full ranking pass. Reserve time for it.
         followup = self._try_adaptive_news(
             claims=prioritized_claims,
             passages=evidence_passages,
@@ -1698,6 +1744,7 @@ class EvidenceVerificationService:
             initial_query=news_query,
             source_url=source_url,
             started=started,
+            ranking_reserve=ranking_finished - ranking_started,
         )
         if followup and followup.articles:
             if (
@@ -1741,10 +1788,11 @@ class EvidenceVerificationService:
                     prioritized_claims,
                     raw_passages,
                     entities=entities,
-                    limit=8,
+                    limit=6 if self._low_memory else 12,
                     nli_classifier=self._nli_classifier,
                     sentence_embedder=self._sentence_embedder,
                     cross_encoder_reranker=self._cross_encoder_reranker,
+                    coherence_out=cluster_coherence,
                 )
 
         # Backfill passage-derived relevance/stance onto structured source items.
@@ -1784,12 +1832,17 @@ class EvidenceVerificationService:
                 updated_wiki.append(wiki_art.model_copy(update={"relevance_score": best_rel}))
             knowledge_res = knowledge_res.model_copy(update={"articles": updated_wiki})
 
-        event_clusters = build_event_clusters(prioritized_claims, evidence_passages)
+        event_clusters = build_event_clusters(
+            prioritized_claims,
+            evidence_passages,
+            cluster_coherence=cluster_coherence or None,
+        )
         claims, overall_verdict, _, grounded_summary = evaluate_claims_and_synthesize(
             prioritized_claims,
             evidence_passages,
             event_clusters=event_clusters,
             enable_decisive_verdicts=self._enable_decisive_verdicts,
+            cross_encoder_reranker=self._cross_encoder_reranker,
         )
         overall_status, status_reason = self._compute_overall_status(
             fact_check_res=fact_check_res,

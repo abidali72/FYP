@@ -1,12 +1,15 @@
 """FastAPI v1 routes for text/image/video analysis and history management."""
 
 import asyncio
+from contextlib import asynccontextmanager
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile
 
+from ai.nlp.inference.urdu_translator import contains_urdu_script
 from ai.nlp.preprocessing.text import count_alphabetic_tokens, normalize_text
+from app.core.analysis_access import analysis_access
 from app.core.exceptions import InferenceTimeoutError, TextLengthValidationError
 from app.dependencies import (
     AnalysisOrchestratorDep,
@@ -16,6 +19,7 @@ from app.dependencies import (
     VerificationServiceDep,
 )
 from app.dependencies.access import bind_analysis_access, require_verification_access
+from app.dependencies.services import get_urdu_translator
 from app.schemas.analysis import (
     AnalysisResponse,
     FactVerifyRequest,
@@ -71,9 +75,12 @@ async def analyze_url(
     summary="Investigate a claim and return cited evidence",
 )
 async def verify_fact(
+    request: Request,
+    response: Response,
     payload: FactVerifyRequest,
     verification_service: VerificationServiceDep,
     geolocation_service: GeolocationServiceDep,
+    orchestrator: AnalysisOrchestratorDep,
     settings: SettingsDep,
 ) -> FactVerifyResponse:
     """Retrieve live evidence and return a cited report for the submitted claim."""
@@ -93,10 +100,24 @@ async def verify_fact(
         cleaned_title = None
     geo_input = f"{cleaned_title}. {cleaned}" if cleaned_title else cleaned
 
+    def _geo_analyze_sync() -> GeolocationResult:
+        resolved_geo_text = geo_input
+        if contains_urdu_script(resolved_geo_text):
+            override = request.app.dependency_overrides.get(get_urdu_translator)
+            translator = override() if override is not None else get_urdu_translator(settings)
+            if translator is not None and getattr(translator, "is_available", lambda: False)():
+                try:
+                    translated = translator.translate_texts([resolved_geo_text[:1200]])  # type: ignore[attr-defined]
+                    if translated and translated[0].strip():
+                        resolved_geo_text = translated[0].strip()
+                except Exception:
+                    pass
+        return geolocation_service.analyze(user_text=resolved_geo_text)
+
     async def _run_verify_geolocation() -> GeolocationResult | None:
         try:
             return await asyncio.wait_for(
-                asyncio.to_thread(geolocation_service.analyze, user_text=geo_input),
+                asyncio.to_thread(_geo_analyze_sync),
                 timeout=min(settings.module_timeout_seconds, 15.0),
             )
         except Exception:
@@ -121,11 +142,33 @@ async def verify_fact(
         ) from exc
 
     geolocation = await geo_task
+    persisted_analysis: AnalysisResponse | None = None
+    if settings.get_database_url() is not None:
+        if analysis_access.get() is not None:
+            persisted_analysis = await orchestrator.persist_verification_investigation(
+                claim=cleaned,
+                title=cleaned_title,
+                verification=verification,
+                geolocation=geolocation,
+            )
+        else:
+            try:
+                async with asynccontextmanager(bind_analysis_access)(request, response, settings):
+                    persisted_analysis = await orchestrator.persist_verification_investigation(
+                        claim=cleaned,
+                        title=cleaned_title,
+                        verification=verification,
+                        geolocation=geolocation,
+                    )
+            except Exception:
+                persisted_analysis = None
+
     return FactVerifyResponse(
         claim=cleaned,
         verification=verification,
         proof_markdown=build_proof_markdown(cleaned, verification),
         geolocation=geolocation,
+        analysis=persisted_analysis,
     )
 
 

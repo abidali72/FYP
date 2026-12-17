@@ -17,6 +17,7 @@ def register_artifact(
     model_dir: Path,
     registry_path: Path,
     allow_unevaluated: bool = False,
+    commercial_use_approved: bool = False,
 ) -> RegistryEntry:
     """Validate an NLP artifact directory and register it under `role` in registry.yaml."""
     resolved_dir = Path(model_dir).resolve()
@@ -52,6 +53,7 @@ def register_artifact(
         is_baseline=card.is_baseline,
         calibrated=card.calibrated,
         license=card.license,
+        commercial_use_approved=commercial_use_approved,
     )
     register_model(resolved_registry, role, entry)
     return entry
@@ -77,6 +79,11 @@ def main() -> None:
         action="store_true",
         help="Permit registering a model before eval_test.json exists.",
     )
+    parser.add_argument(
+        "--commercial-use-approved",
+        action="store_true",
+        help="Mark registered entry as approved for commercial release after rights review.",
+    )
     args = parser.parse_args()
 
     entry = register_artifact(
@@ -84,6 +91,7 @@ def main() -> None:
         model_dir=args.model_dir,
         registry_path=args.registry,
         allow_unevaluated=args.allow_unevaluated,
+        commercial_use_approved=args.commercial_use_approved,
     )
     print(f"Registered role '{args.role}' -> {entry.model_id} ({entry.path})")
 

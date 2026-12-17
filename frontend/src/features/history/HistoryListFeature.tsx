@@ -1,25 +1,23 @@
 import {
   AlertTriangle,
-  Clock,
-  MapPin,
+  ArrowRight,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  FolderOpen,
+  LayoutGrid,
+  List,
   RefreshCw,
   RotateCcw,
   Search,
-  Trash2,
+  SearchX,
+  SlidersHorizontal,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import {
-  Badge,
-  Button,
-  Card,
-  CardSkeleton,
-  EmptyState,
-  ErrorAlert,
-  ErrorState,
-  RiskSpectrumBar,
-  RiskTierBadge,
-} from "../../components/ui";
+import clock from "../../assets/history-clock.webp";
+import { ErrorAlert, ErrorState, LoadingState } from "../../components/ui";
+import { HistoryRecord } from "./HistoryRecord";
 import { useAnalysisSession } from "../../hooks";
 import { deleteAnalysis, listAnalyses } from "../../services";
 import type {
@@ -30,8 +28,6 @@ import type {
   RiskTier,
 } from "../../types";
 import {
-  deriveHistoryAssessmentLabel,
-  formatScorePercent,
   formatTimestamp,
   isRequestCanceled,
   normalizeApiError,
@@ -62,6 +58,11 @@ export function HistoryListFeature() {
   const [pendingDeleteItem, setPendingDeleteItem] =
     useState<AnalysisHistoryItem | null>(null);
 
+  const [grid, setGrid] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const panel = useRef<HTMLElement>(null);
+  const [draft, setDraft] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(12);
   const [inputType, setInputType] = useState<InputType | "">("");
@@ -70,6 +71,21 @@ export function HistoryListFeature() {
   const [search, setSearch] = useState("");
   const abortRef = useRef<AbortController | null>(null);
 
+  useEffect(() => {
+    if (draft.trim() === search) return;
+    const timer = window.setTimeout(() => {
+      setPage(1);
+      setSearch(draft.trim());
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [draft, search]);
+
+  function changePage(next: number) {
+    setPage(next);
+    if (panel.current && panel.current.getBoundingClientRect().top < 0) {
+      panel.current.scrollIntoView?.({ block: "start" });
+    }
+  }
   const loadHistory = useCallback(() => {
     abortRef.current?.abort();
     const controller = new AbortController();
@@ -94,9 +110,7 @@ export function HistoryListFeature() {
         if (!controller.signal.aborted) {
           if (
             result.items.length === 0 &&
-            result.total > 0 &&
-            result.total_pages > 0 &&
-            page > result.total_pages
+            page > Math.max(1, result.total_pages)
           ) {
             setPage(Math.max(1, result.total_pages));
             return;
@@ -121,17 +135,12 @@ export function HistoryListFeature() {
   }, [loadHistory]);
 
   useEffect(() => {
-    if (!pendingDeleteItem) {
-      return;
-    }
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && deletingId === null) {
-        setPendingDeleteItem(null);
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [deletingId, pendingDeleteItem]);
+    const modal = dialog.current;
+    if (!pendingDeleteItem || !modal) return;
+    if (modal.showModal) modal.showModal();
+    else modal.open = true;
+    return () => modal.close?.();
+  }, [pendingDeleteItem]);
 
   const handleConfirmDelete = async () => {
     if (!pendingDeleteItem) {
@@ -167,6 +176,7 @@ export function HistoryListFeature() {
     setStatusFilter("");
     setRiskTier("");
     setSearch("");
+    setDraft("");
   };
 
   const pageWindow = useMemo(
@@ -181,366 +191,317 @@ export function HistoryListFeature() {
   const rangeEnd =
     history && history.total > 0 ? rangeStart + history.items.length - 1 : 0;
 
+  const filterCount = [inputType, statusFilter, riskTier].filter(
+    Boolean,
+  ).length;
+  const hasRecords = !!history?.items.length && !error;
   return (
-    <section aria-labelledby="history-ledger-heading" className="space-y-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <label className="relative min-w-[200px] flex-1">
-          <span className="sr-only">Search analyses</span>
-          <Search
-            className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted"
-            aria-hidden="true"
-          />
-          <input
-            type="search"
-            maxLength={200}
-            value={search}
-            onChange={(e) => {
-              setPage(1);
-              setSearch(e.target.value);
-            }}
-            placeholder="Search"
-            className="h-9 w-full rounded-md border border-border-subtle bg-surface pl-8 pr-3 text-sm text-ink placeholder:text-ink-muted focus:border-accent focus:outline-none"
-          />
-        </label>
-
-        <select
-          aria-label="Filter by input type"
-          value={inputType}
-          onChange={(e) => {
-            setPage(1);
-            setInputType(e.target.value as InputType | "");
-          }}
-          className="h-9 rounded-md border border-border-subtle bg-surface px-2.5 text-sm text-ink focus:border-accent focus:outline-none"
-        >
-          <option value="">All types</option>
-          <option value="text">Text</option>
-          <option value="url">URL</option>
-          <option value="image">Image</option>
-          <option value="meme">Meme</option>
-          <option value="screenshot">Screenshot</option>
-          <option value="video">Video</option>
-        </select>
-
-        <select
-          aria-label="Filter by status"
-          value={statusFilter}
-          onChange={(e) => {
-            setPage(1);
-            setStatusFilter(e.target.value as AnalysisStatus | "");
-          }}
-          className="h-9 rounded-md border border-border-subtle bg-surface px-2.5 text-sm text-ink focus:border-accent focus:outline-none"
-        >
-          <option value="">All statuses</option>
-          <option value="completed">Completed</option>
-          <option value="partial">Partial</option>
-          <option value="processing">Processing</option>
-          <option value="queued">Queued</option>
-          <option value="failed">Failed</option>
-        </select>
-
-        <select
-          aria-label="Filter by risk level"
-          value={riskTier}
-          onChange={(e) => {
-            setPage(1);
-            setRiskTier(e.target.value as RiskTier | "");
-          }}
-          className="h-9 rounded-md border border-border-subtle bg-surface px-2.5 text-sm text-ink focus:border-accent focus:outline-none"
-        >
-          <option value="">All risk levels</option>
-          <option value="low">Low</option>
-          <option value="moderate">Moderate</option>
-          <option value="high">High</option>
-          <option value="inconclusive">Inconclusive</option>
-        </select>
-
-        <select
-          aria-label="Items per page"
-          value={String(pageSize)}
-          onChange={(e) => {
-            setPage(1);
-            setPageSize(Number(e.target.value));
-          }}
-          className="h-9 rounded-md border border-border-subtle bg-surface px-2.5 text-sm text-ink focus:border-accent focus:outline-none"
-        >
-          <option value="12">12 / page</option>
-          <option value="24">24 / page</option>
-          <option value="48">48 / page</option>
-        </select>
-
-        {hasActiveFilters && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={handleResetFilters}
-            leftIcon={<RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />}
-          >
-            Clear filters
-          </Button>
-        )}
-
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={loadHistory}
-          isLoading={loading}
-          leftIcon={<RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
-        >
-          Refresh
-        </Button>
-      </div>
-
-      <h3 id="history-ledger-heading" className="sr-only">
-        Stored analyses
-      </h3>
-
-      {deleteError && (
-        <ErrorAlert title="Couldn't delete analysis" error={deleteError} />
-      )}
-
-      {loading && (
-        <div className="grid gap-4 md:grid-cols-2" aria-label="Loading history">
-          <CardSkeleton lines={3} />
-          <CardSkeleton lines={3} />
-        </div>
-      )}
-
-      {!loading && error && (
-        <ErrorState
-          title="Couldn't load history"
-          error={error}
-          onRetry={loadHistory}
-        />
-      )}
-
-      {!loading && !error && history && history.items.length === 0 && (
-        <EmptyState
-          title={hasActiveFilters ? "No matching analyses" : "No analyses yet"}
-          description={
-            hasActiveFilters
-              ? "No analyses match your current filters."
-              : "Analyses you run will show up here."
-          }
-          icon={<Clock className="h-5 w-5" aria-hidden="true" />}
-          action={
-            hasActiveFilters ? (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={handleResetFilters}
-              >
-                Clear filters
-              </Button>
-            ) : undefined
-          }
-        />
-      )}
-
-      {!loading && !error && history && history.items.length > 0 && (
-        <div className="space-y-4">
-          <p className="font-mono text-xs tabular-nums text-ink-muted">
-            Showing {rangeStart}–{rangeEnd} of {history.total}{" "}
-            {history.total === 1 ? "analysis" : "analyses"}
+    <div className="hp">
+      <div className="aw-intro">
+        <div>
+          <p className="aw-kicker">Report archive</p>
+          <h1>
+            Analysis <em>history.</em>
+          </h1>
+          <p className="aw-lede">
+            Find past analyses, compare scores and reopen reports to review the
+            evidence.
           </p>
-          <div className="grid gap-4 md:grid-cols-2">
-            {history.items.map((item) => {
-              const assessment = deriveHistoryAssessmentLabel(
-                item.risk_tier,
-                item.status,
-              );
-              const credibilityScore =
-                item.overall_risk_score !== null
-                  ? Math.max(0, Math.min(1, 1 - item.overall_risk_score))
-                  : null;
-
-              return (
-                <Card key={item.analysis_id} variant="interactive">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Badge variant="outline" className="capitalize">
-                        {item.input_type}
-                      </Badge>
-                      <Badge variant="outline" className="capitalize">
-                        {item.status}
-                      </Badge>
-                    </div>
-                    <RiskTierBadge tier={item.risk_tier} />
-                  </div>
-
-                  <Link
-                    to={`/results/${encodeURIComponent(item.analysis_id)}`}
-                    className="mt-3 line-clamp-2 block text-sm font-medium text-ink hover:text-accent"
-                  >
-                    {item.title_or_snippet || "Untitled"}
-                  </Link>
-
-                  <p className="mt-2 text-xs text-ink-secondary">
-                    Assessment:{" "}
-                    <span className="font-medium text-ink">{assessment}</span> ·
-                    Credibility{" "}
-                    <span className="font-mono tabular-nums font-medium text-ink">
-                      {credibilityScore !== null
-                        ? formatScorePercent(credibilityScore)
-                        : "Unavailable"}
-                    </span>
-                  </p>
-
-                  <RiskSpectrumBar
-                    score={item.overall_risk_score}
-                    riskTier={item.risk_tier}
-                    label="Risk score"
-                    className="mt-3"
-                  />
-
-                  <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-3 text-[11px] text-ink-muted">
-                    <span className="font-mono tabular-nums">
-                      Confidence {formatScorePercent(item.confidence)} ·{" "}
-                      {item.location_count} places ·{" "}
-                      <time dateTime={item.created_at}>
-                        {formatTimestamp(item.created_at)}
-                      </time>
-                    </span>
-
-                    <div className="flex items-center gap-3">
-                      {item.location_count > 0 && (
-                        <Link
-                          to={`/map?analysisId=${encodeURIComponent(item.analysis_id)}`}
-                          className="inline-flex items-center gap-1 font-medium text-ink-secondary hover:text-accent"
-                        >
-                          <MapPin className="h-3 w-3" aria-hidden="true" />
-                          Map
-                        </Link>
-                      )}
-                      <Link
-                        to={`/results/${encodeURIComponent(item.analysis_id)}`}
-                        className="font-medium text-accent hover:text-accent-hover hover:underline"
-                      >
-                        View report
-                      </Link>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        aria-label={`Delete analysis ${item.analysis_id}`}
-                        disabled={deletingId !== null}
-                        onClick={() => setPendingDeleteItem(item)}
-                        leftIcon={
-                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        }
-                      >
-                        Delete
-                      </Button>
-                    </div>
-                  </div>
-                </Card>
-              );
-            })}
+          <div className="hp-actions">
+            <Link to="/analyze">
+              New analysis
+              <ArrowRight size={18} />
+            </Link>
+            <button
+              onClick={loadHistory}
+              disabled={loading}
+              aria-label="Refresh"
+            >
+              <RefreshCw size={16} className={loading ? "animate-spin" : ""} />
+              {loading ? "Refreshing" : "Refresh"}
+            </button>
           </div>
-
-          {history.total_pages > 1 && (
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border-subtle pt-4 text-xs text-ink-muted">
-              <span>
-                Page {history.page} of {history.total_pages}
-              </span>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={history.page <= 1}
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
-                >
-                  Previous
-                </Button>
-                {pageWindow.map((pageNum) => (
-                  <Button
-                    key={pageNum}
-                    variant={pageNum === history.page ? "primary" : "outline"}
-                    size="sm"
-                    aria-label={`Page ${pageNum}`}
-                    aria-current={pageNum === history.page ? "page" : undefined}
-                    onClick={() => setPage(pageNum)}
-                  >
-                    {pageNum}
-                  </Button>
-                ))}
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={!history.has_next}
-                  onClick={() => setPage((p) => p + 1)}
-                >
-                  Next
-                </Button>
-              </div>
+        </div>
+        <img src={clock} width="900" height="502" alt="" />
+      </div>
+      <section
+        aria-labelledby="history-ledger-heading"
+        ref={panel}
+        className="hp-panel"
+      >
+        <header>
+          <h2 id="history-ledger-heading">Saved analyses</h2>
+          {history && !error && (
+            <span className="hp-count" aria-live="polite">
+              {history.total}
+            </span>
+          )}
+          {hasRecords && (
+            <div role="group" className="hp-view" aria-label="History layout">
+              <button
+                aria-pressed={!grid}
+                onClick={() => setGrid(false)}
+                aria-label="List view"
+                title="List view"
+              >
+                <List size={18} />
+              </button>
+              <button
+                aria-pressed={grid}
+                onClick={() => setGrid(true)}
+                aria-label="Grid view"
+                title="Grid view"
+              >
+                <LayoutGrid size={17} />
+              </button>
             </div>
           )}
-        </div>
-      )}
-
-      {pendingDeleteItem && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/50 p-4"
-          role="presentation"
-        >
-          <div
-            role="alertdialog"
-            aria-modal="true"
-            aria-labelledby="confirm-delete-dialog-title"
-            aria-describedby="confirm-delete-dialog-desc"
-            className="w-full max-w-md rounded-lg border border-border-subtle bg-surface p-5 shadow-lg"
+        </header>
+        <div className="hp-toolbar">
+          <label className="hp-search">
+            <Search size={18} />
+            <input
+              placeholder="Search"
+              aria-label="Search analyses"
+              type="search"
+              maxLength={200}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+            />
+          </label>
+          <button
+            className="hp-toggle"
+            onClick={() => setFiltersOpen(!filtersOpen)}
+            aria-expanded={filtersOpen}
+            aria-controls="history-filters"
           >
-            <div className="flex items-start gap-3">
-              <AlertTriangle
-                className="mt-0.5 h-5 w-5 shrink-0 text-rose-600 dark:text-rose-400"
-                aria-hidden="true"
-              />
-              <div className="min-w-0 space-y-2">
-                <h4
-                  id="confirm-delete-dialog-title"
-                  className="text-sm font-semibold text-ink"
-                >
-                  Delete analysis record?
-                </h4>
-                <p
-                  id="confirm-delete-dialog-desc"
-                  className="text-xs leading-relaxed text-ink-secondary"
-                >
-                  This permanently deletes the report and extracted locations
-                  for{" "}
-                  <span className="font-medium text-ink">
-                    {pendingDeleteItem.title_or_snippet ||
-                      pendingDeleteItem.analysis_id}
-                  </span>{" "}
-                  ({pendingDeleteItem.input_type} ·{" "}
-                  {formatTimestamp(pendingDeleteItem.created_at)}).
-                </p>
-              </div>
-            </div>
+            <SlidersHorizontal size={16} /> Filters
+            {filterCount > 0 && " (" + filterCount + ")"}
+          </button>
+          <div
+            id="history-filters"
+            className={filtersOpen ? "hp-filters hp-open" : "hp-filters"}
+          >
+            <label className="hp-select">
+              <select
+                aria-label="Filter by input type"
+                value={inputType}
+                onChange={(e) => {
+                  setPage(1);
+                  setInputType(e.target.value as InputType | "");
+                }}
+              >
+                <option value="">All types</option>
+                <option value="text">Text</option>
+                <option value="url">URL</option>
+                <option value="image">Image</option>
+                <option value="meme">Meme</option>
+                <option value="screenshot">Screenshot</option>
+                <option value="video">Video</option>
+              </select>
+              <ChevronDown size={15} />
+            </label>
 
-            <div className="mt-5 flex justify-end gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={deletingId !== null}
-                onClick={() => setPendingDeleteItem(null)}
+            <label className="hp-select">
+              <select
+                aria-label="Filter by status"
+                value={statusFilter}
+                onChange={(e) => {
+                  setPage(1);
+                  setStatusFilter(e.target.value as AnalysisStatus | "");
+                }}
               >
-                Cancel
-              </Button>
-              <Button
-                type="button"
-                variant="danger"
-                size="sm"
-                isLoading={deletingId === pendingDeleteItem.analysis_id}
-                onClick={() => void handleConfirmDelete()}
+                <option value="">All statuses</option>
+                <option value="completed">Completed</option>
+                <option value="partial">Partial</option>
+                <option value="processing">Processing</option>
+                <option value="queued">Queued</option>
+                <option value="failed">Failed</option>
+              </select>
+              <ChevronDown size={15} />
+            </label>
+
+            <label className="hp-select">
+              <select
+                aria-label="Filter by risk level"
+                value={riskTier}
+                onChange={(e) => {
+                  setPage(1);
+                  setRiskTier(e.target.value as RiskTier | "");
+                }}
               >
-                Confirm delete
-              </Button>
-            </div>
+                <option value="">All risk levels</option>
+                <option value="low">Low</option>
+                <option value="moderate">Moderate</option>
+                <option value="high">High</option>
+                <option value="inconclusive">Inconclusive</option>
+              </select>
+              <ChevronDown size={15} />
+            </label>
           </div>
         </div>
+        {hasActiveFilters && (
+          <div className="hp-reset">
+            <span>
+              {loading
+                ? "Searching…"
+                : error
+                  ? "Filters applied"
+                  : history?.total === 1
+                    ? "1 matching analysis"
+                    : (history?.total ?? 0) + " matching analyses"}
+            </span>
+            <button onClick={handleResetFilters}>
+              <RotateCcw size={14} />
+              Clear filters
+            </button>
+          </div>
+        )}
+        {deleteError && (
+          <ErrorAlert title="Couldn't delete analysis" error={deleteError} />
+        )}
+        <div className="hp-body" aria-busy={loading}>
+          {error ? (
+            <ErrorState
+              title="Couldn't load history"
+              error={error}
+              onRetry={loadHistory}
+            />
+          ) : !history ? (
+            <LoadingState title="Loading history" />
+          ) : history.items.length === 0 ? (
+            <div className="hp-empty">
+              <span>
+                {hasActiveFilters ? (
+                  <SearchX size={30} />
+                ) : (
+                  <FolderOpen size={32} />
+                )}
+              </span>
+              <h2>
+                {hasActiveFilters ? "No matching analyses" : "No analyses yet"}
+              </h2>
+              <p>
+                {hasActiveFilters
+                  ? "Try another search or clear your filters."
+                  : "Your reports will appear here after you analyze a claim, webpage, image or video."}
+              </p>
+              {!hasActiveFilters && (
+                <Link to="/results">
+                  Explore a sample report <ArrowRight size={16} />
+                </Link>
+              )}
+            </div>
+          ) : (
+            <>
+              <ul
+                className={grid ? "hp-entries hp-grid" : "hp-entries hp-list"}
+                aria-label="Analysis records"
+              >
+                {history.items.map((item) => (
+                  <HistoryRecord
+                    key={item.analysis_id}
+                    item={item}
+                    disabled={loading || deletingId !== null}
+                    onDelete={() => setPendingDeleteItem(item)}
+                  />
+                ))}
+              </ul>
+              <footer>
+                <span>
+                  Showing {rangeStart}–{rangeEnd} of {history.total}
+                </span>
+                <label className="hp-select">
+                  <select
+                    aria-label="Items per page"
+                    value={String(pageSize)}
+                    onChange={(e) => {
+                      setPage(1);
+                      setPageSize(Number(e.target.value));
+                    }}
+                  >
+                    <option value="12">12 / page</option>
+                    <option value="24">24 / page</option>
+                    <option value="48">48 / page</option>
+                  </select>
+                  <ChevronDown size={15} />
+                </label>
+
+                {history.total_pages > 1 && (
+                  <nav aria-label="History pages">
+                    <span className="sr-only">
+                      Page {history.page} of {history.total_pages}
+                    </span>
+                    <button
+                      aria-label="Previous"
+                      disabled={loading || history.page <= 1}
+                      onClick={() => changePage(history.page - 1)}
+                    >
+                      <ChevronLeft size={18} />
+                    </button>
+                    {pageWindow.map((n) => (
+                      <button
+                        key={n}
+                        disabled={loading}
+                        aria-label={"Page " + n}
+                        aria-current={history.page === n ? "page" : undefined}
+                        onClick={() => changePage(n)}
+                      >
+                        {n}
+                      </button>
+                    ))}
+                    <button
+                      aria-label="Next"
+                      disabled={loading || !history.has_next}
+                      onClick={() => changePage(history.page + 1)}
+                    >
+                      <ChevronRight size={18} />
+                    </button>
+                  </nav>
+                )}
+              </footer>
+            </>
+          )}
+        </div>
+      </section>
+      {pendingDeleteItem && (
+        <dialog
+          ref={dialog}
+          role="alertdialog"
+          aria-labelledby="confirm-delete-dialog-title"
+          aria-describedby="confirm-delete-dialog-desc"
+          onCancel={(event) => {
+            event.preventDefault();
+            if (!deletingId) setPendingDeleteItem(null);
+          }}
+        >
+          <AlertTriangle size={24} />
+          <h2 id="confirm-delete-dialog-title">Delete analysis record?</h2>
+          <p id="confirm-delete-dialog-desc">
+            This permanently deletes the report and extracted locations for{" "}
+            <strong>
+              {pendingDeleteItem.title_or_snippet ||
+                pendingDeleteItem.analysis_id}
+            </strong>{" "}
+            ({pendingDeleteItem.input_type} ·{" "}
+            {formatTimestamp(pendingDeleteItem.created_at)}).
+          </p>
+          <div>
+            <button
+              disabled={!!deletingId}
+              onClick={() => setPendingDeleteItem(null)}
+            >
+              Cancel
+            </button>
+            <button
+              disabled={!!deletingId}
+              onClick={() => void handleConfirmDelete()}
+            >
+              {deletingId ? "Deleting…" : "Confirm delete"}
+            </button>
+          </div>
+        </dialog>
       )}
-    </section>
+    </div>
   );
 }

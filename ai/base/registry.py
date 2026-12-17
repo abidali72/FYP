@@ -36,6 +36,20 @@ class RegistryEntry(ContractBaseModel):
     license: str | None = Field(default=None, max_length=256)
     commercial_use_approved: bool = False
 
+    @property
+    def approved_for_release(self) -> bool:
+        return bool(
+            self.commercial_use_approved and (self.license or "").strip() and self.weights_sha256
+        )
+
+
+REQUIRED_RELEASE_ROLES = (
+    "nlp_credibility",
+    "vision_face_detector",
+    "vision_deepfake",
+    "vision_manipulation",
+)
+
 
 class ModelRegistry(ContractBaseModel):
     """Manifest of active model artifacts keyed by logical role."""
@@ -74,6 +88,23 @@ class ModelRegistry(ContractBaseModel):
     def get(self, role: str) -> RegistryEntry | None:
         """Return the RegistryEntry registered for a given role, or None."""
         return self.models.get(role)
+
+    def approved_only(self) -> "ModelRegistry":
+        return self.model_copy(
+            update={"models": {k: v for k, v in self.models.items() if v.approved_for_release}}
+        )
+
+    def require_release_models(self) -> None:
+        blocked = [
+            role
+            for role in REQUIRED_RELEASE_ROLES
+            if role not in self.models or not self.models[role].approved_for_release
+        ]
+        if blocked:
+            raise RegistryError(
+                "Missing required models or commercial review, license or hash for "
+                + ", ".join(blocked)
+            )
 
     def resolve_path(self, entry: RegistryEntry) -> Path:
         """Resolve an entry path relative to the registry directory (unless absolute)."""

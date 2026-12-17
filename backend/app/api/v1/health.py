@@ -32,7 +32,7 @@ def liveness_check(health_service: HealthServiceDep) -> LivenessResponse:
     summary="Dependency readiness probe",
 )
 def readiness_check(health_service: HealthServiceDep, response: Response) -> ReadinessResponse:
-    """Report connectivity to PostgreSQL and availability of model_artifacts/registry.yaml."""
+    """Report database and registry status plus required release inference checks."""
     result = health_service.get_readiness()
     if result.status != "ready":
         response.status_code = 503

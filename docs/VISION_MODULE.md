@@ -65,7 +65,8 @@ General 1000-class ImageNet classifiers cannot detect splicing, AI synthesis, or
 | **Celeb-DF v2** (Li et al., CVPR 2020) | Cross-dataset deepfake evaluation | Requires official request form; **non-commercial research**; "as is" | Recommended held-out generalization test set |
 | **CASIA v2.0** (Dong et al., IEEE ChinaSIP 2013) | Image splicing & copy-move tampering | **Non-commercial academic research** terms (not CC-licensed) | Pair with JPEG compression augmentations |
 | **CIFAKE** (Bird & Lotfi, 2023) | Real vs. synthetic imagery | **CC BY 4.0** | `32x32` native resolution; pair with higher-res tampering data |
-| **OpenCV Zoo YuNet** (`face_detection_yunet_2023mar.onnx`) | Face bounding-box detection (`vision_face_detector`) | **MIT License** (trained on WIDER FACE) | Runs locally via `cv2.FaceDetectorYN` |
+| **MediaPipe BlazeFace ONNX** (`Heliosoph/mediapipe-face-onnx`) | Default `vision_face_detector` | **Apache-2.0** (Google MediaPipe proprietary dataset) | Runs locally via `cv2.dnn` |
+| **OpenCV Zoo YuNet** (`face_detection_yunet_2023mar.onnx`) | Legacy local face detector option | **MIT License** (trained on WIDER FACE — non-commercial corpus) | Runs locally via `cv2.FaceDetectorYN` |
 | **`dima806/deepfake_vs_real_image_detection`** | Optional baseline `vision_deepfake` (`ViTForImageClassification`, `0=Real`, `1=Fake`) | **Apache-2.0** | Author warns of **concept drift** on newer generators; baseline only |
 
 ---
@@ -76,9 +77,9 @@ General 1000-class ImageNet classifiers cannot detect splicing, AI synthesis, or
 . .\scripts\_common.ps1
 $VenvPython = Join-Path (Get-BackendVenvDir -RepoRoot $PWD) "Scripts\python.exe"
 
-# Optional: download YuNet face detector (MIT)
-& $VenvPython -m ai.vision.models.download --preset yunet-face-detector
-& $VenvPython -m ai.vision.training.register_model --role vision_face_detector --model-dir model_artifacts/vision/yunet_face_detector
+# Download Apache-2.0 MediaPipe BlazeFace detector
+& $VenvPython -m ai.vision.models.download --preset mediapipe-face-detector
+& $VenvPython -m ai.vision.training.register_model --role vision_face_detector --model-dir model_artifacts/vision/mediapipe_face_detector --commercial-use-approved
 
 # Fine-tune -> Calibrate -> Evaluate -> Register a task-trained model
 & $VenvPython -m ai.vision.training.train_classifier --config ai/vision/training/configs/deepfake_ffpp_efficientnet.yaml

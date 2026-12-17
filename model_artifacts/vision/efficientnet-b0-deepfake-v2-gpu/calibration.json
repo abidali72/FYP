@@ -1,0 +1,11 @@
+{
+  "model_id": "efficientnet-b0-deepfake-v2-gpu",
+  "split": "valid",
+  "samples": 286,
+  "best_temperature": 2.05,
+  "nll_before": 0.084834,
+  "nll_after": 0.05589,
+  "ece_before": 0.012988,
+  "ece_after": 0.008289,
+  "calibrated_at": "2026-12-13T15:25:01.878042+00:00"
+}

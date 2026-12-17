@@ -596,6 +596,13 @@ def test_validation_partial_failure_timeout_and_non_blocking_event_loop(tmp_path
             assert pb["results"]["vision"]["status"] == "failure"
             assert pb["final_result"]["overall_risk_score"] == pytest.approx(0.20)
             assert pb["final_result"]["assessment_label"] == "higher_credibility_indicators"
+            retry = client.post(
+                "/api/v1/analyze/image",
+                files={"file": ("ok.jpg", _make_jpeg_bytes(with_exif_gps=False), "image/jpeg")},
+            )
+            assert retry.status_code == 200
+            assert retry.json()["cached"] is False
+            assert retry.json()["analysis_id"] != pb["analysis_id"]
 
             # Timeout verification on slow NLP worker.
             app.state.settings.text_analysis_timeout_seconds = 0.05  # type: ignore[misc]

@@ -31,6 +31,33 @@ def register_vision_artifact(
     except ValueError:
         rel_path = resolved_dir.as_posix()
 
+    mp_file = resolved_dir / "face_detector.onnx"
+    if mp_file.is_file() and not (resolved_dir / "model_card.json").is_file():
+        import json
+
+        meta_file = resolved_dir / "face_detector_meta.json"
+        meta = json.loads(meta_file.read_text(encoding="utf-8")) if meta_file.is_file() else {}
+        entry = RegistryEntry(
+            model_id=str(meta.get("model_id") or "mediapipe-face-detector"),
+            version=str(meta.get("version") or "1.0.0"),
+            task="face_detection",
+            runtime=ModelRuntime.ONNX,
+            path=rel_path,
+            weights_sha256=sha256_file(mp_file),
+            is_baseline=True,
+            calibrated=False,
+            license=str(
+                meta.get("license")
+                or (
+                    "Apache-2.0 (Google MediaPipe BlazeFace / zmurez/MediaPipePyTorch / "
+                    "Qualcomm AI Hub ONNX)"
+                )
+            ),
+            commercial_use_approved=commercial_use_approved,
+        )
+        register_model(resolved_registry, role, entry)
+        return entry
+
     yunet_file = resolved_dir / "face_detection_yunet_2023mar.onnx"
     if yunet_file.is_file() and not (resolved_dir / "model_card.json").is_file():
         entry = RegistryEntry(

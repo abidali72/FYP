@@ -203,3 +203,36 @@ def test_composite_social_footer_and_dot_clock_filtering() -> None:
     )
     assert cleaned == "Market update from Karachi"
     assert stripped >= 1
+
+
+def test_fuzzy_social_chrome_filters_garbled_footers_without_dropping_claims() -> None:
+    """OCR-garbled social chrome tokens filter cleanly while substantive claims stay intact."""
+    footer_bbox = BoundingBox(x_min=20.0, y_min=270.0, x_max=220.0, y_max=295.0)
+    body_bbox = BoundingBox(x_min=20.0, y_min=110.0, x_max=500.0, y_max=150.0)
+
+    for garbled in (
+        "Retwveets 480 Subocribe",
+        "Petiveets 480 Subocri be",
+        "Peply Share 142 likes",
+    ):
+        assert (
+            is_ui_chrome_region(
+                garbled,
+                bbox=footer_bbox,
+                image_width=900,
+                image_height=320,
+                input_type=InputType.IMAGE,
+            )
+            is True
+        )
+
+    assert (
+        is_ui_chrome_region(
+            "Citizens subscribe to official emergency bulletins tonight",
+            bbox=body_bbox,
+            image_width=900,
+            image_height=320,
+            input_type=InputType.SCREENSHOT,
+        )
+        is False
+    )

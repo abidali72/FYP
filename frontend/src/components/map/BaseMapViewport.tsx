@@ -16,6 +16,7 @@ import {
 import {
   MapContainer,
   Marker,
+  Pane,
   Popup,
   TileLayer,
   Tooltip,
@@ -98,6 +99,8 @@ export interface BaseMapViewportProps {
   onSelectLocation?: (index: number) => void;
   onResetSelection?: () => void;
   analysisContext?: MapAnalysisContext | null;
+  backgroundLayer?: ReactNode;
+  showReportFooter?: boolean;
   emptyTitle?: string;
   emptyDescription?: string;
   emptyAction?: ReactNode;
@@ -119,103 +122,68 @@ function MapViewportSync({
   const map = useMap();
 
   useEffect(() => {
-    try {
-      map.invalidateSize({ animate: false });
-    } catch {
-      // Ignore sizing errors in headless/zero-size DOM environments.
-    }
-
-    if (typeof ResizeObserver === "undefined") {
-      return;
-    }
-    const container = map.getContainer();
-    let prevZero = container.clientWidth <= 0 || container.clientHeight <= 0;
-    const observer = new ResizeObserver((entries) => {
-      const rect = entries[0]?.contentRect;
-      const isPositive = Boolean(rect && rect.width > 0 && rect.height > 0);
+    function fitLocations() {
+      if (locations.length === 0) {
+        return;
+      }
       try {
         map.invalidateSize({ animate: false });
-        if (prevZero && isPositive && locations.length > 0) {
-          if (selectedIndex !== null && locations[selectedIndex]) {
-            const target = locations[selectedIndex];
-            map.setView(
-              [target.latitude, target.longitude],
-              Math.max(map.getZoom(), 6),
-              { animate: false },
-            );
-          } else if (locations.length === 1) {
-            map.setView([locations[0].latitude, locations[0].longitude], 5, {
-              animate: false,
-            });
-          } else {
-            const bounds = latLngBounds(
-              locations.map(
-                (loc) => [loc.latitude, loc.longitude] as [number, number],
-              ),
-            );
-            map.fitBounds(bounds, {
-              padding: [48, 48],
-              maxZoom: 8,
-              animate: false,
-            });
-          }
+        const size = map.getSize();
+        if (size.x <= 0 || size.y <= 0) {
+          return;
         }
+
+        if (selectedIndex !== null && locations[selectedIndex]) {
+          const target = locations[selectedIndex];
+          map.setView(
+            [target.latitude, target.longitude],
+            Math.max(map.getZoom(), 6),
+            { animate: false },
+          );
+          try {
+            markerRefs.current.get(selectedIndex)?.openPopup();
+          } catch {
+            // Ignore popup errors in non-visual environments.
+          }
+          return;
+        }
+
+        map.closePopup();
+        if (locations.length === 1) {
+          map.setView([locations[0].latitude, locations[0].longitude], 5, {
+            animate: false,
+          });
+          return;
+        }
+
+        const bounds = latLngBounds(
+          locations.map(
+            (loc) => [loc.latitude, loc.longitude] as [number, number],
+          ),
+        );
+        map.fitBounds(bounds, {
+          padding: [48, 48],
+          maxZoom: 8,
+          animate: false,
+        });
       } catch {
         // Ignore viewport sizing errors in headless/zero-size DOM environments.
       }
-      prevZero = !isPositive;
+    }
+    fitLocations();
+    if (typeof ResizeObserver === "undefined") return;
+    const container = map.getContainer();
+    let width = container.clientWidth;
+    let height = container.clientHeight;
+    const observer = new ResizeObserver(() => {
+      if (width === container.clientWidth && height === container.clientHeight)
+        return;
+      width = container.clientWidth;
+      height = container.clientHeight;
+      fitLocations();
     });
-
     observer.observe(container);
     return () => observer.disconnect();
-  }, [locations, map, selectedIndex]);
-
-  useEffect(() => {
-    if (locations.length === 0) {
-      return;
-    }
-    try {
-      map.invalidateSize({ animate: false });
-      const size = map.getSize();
-      if (size.x <= 0 || size.y <= 0) {
-        return;
-      }
-
-      if (selectedIndex !== null && locations[selectedIndex]) {
-        const target = locations[selectedIndex];
-        map.setView(
-          [target.latitude, target.longitude],
-          Math.max(map.getZoom(), 6),
-          { animate: false },
-        );
-        try {
-          markerRefs.current.get(selectedIndex)?.openPopup();
-        } catch {
-          // Ignore popup errors in non-visual environments.
-        }
-        return;
-      }
-
-      if (locations.length === 1) {
-        map.setView([locations[0].latitude, locations[0].longitude], 5, {
-          animate: false,
-        });
-        return;
-      }
-
-      const bounds = latLngBounds(
-        locations.map(
-          (loc) => [loc.latitude, loc.longitude] as [number, number],
-        ),
-      );
-      map.fitBounds(bounds, {
-        padding: [48, 48],
-        maxZoom: 8,
-        animate: false,
-      });
-    } catch {
-      // Ignore viewport sizing errors in headless/zero-size DOM environments.
-    }
   }, [fitTrigger, locations, locationsKey, map, markerRefs, selectedIndex]);
 
   return null;
@@ -227,6 +195,8 @@ export function BaseMapViewport({
   onSelectLocation,
   onResetSelection,
   analysisContext = null,
+  backgroundLayer,
+  showReportFooter = true,
   emptyTitle = "No coordinates to display",
   emptyDescription = "No locations found for this selection.",
   emptyAction,
@@ -263,8 +233,8 @@ export function BaseMapViewport({
   const zoom = validLocations.length > 0 ? 4 : 2;
 
   return (
-    <Card padding="none" className="overflow-hidden">
-      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border-subtle px-5 py-3.5">
+    <Card padding="none" className="map-viewport overflow-hidden">
+      <div className="map-viewport-header flex flex-wrap items-start justify-between gap-3 border-b border-border-subtle px-5 py-3.5">
         <div>
           <h3 className="text-sm font-semibold text-ink">Locations</h3>
           <p className="mt-0.5 font-mono text-xs tabular-nums text-ink-muted">
@@ -323,7 +293,7 @@ export function BaseMapViewport({
             <MapContainer
               center={center}
               zoom={zoom}
-              minZoom={2}
+              minZoom={backgroundLayer ? 0 : 2}
               worldCopyJump
               scrollWheelZoom
               className="h-full w-full"
@@ -335,6 +305,11 @@ export function BaseMapViewport({
                 fitTrigger={fitTrigger}
                 markerRefs={markerRefs}
               />
+              {backgroundLayer && (
+                <Pane name="country-outlines" style={{ zIndex: 180 }}>
+                  {backgroundLayer}
+                </Pane>
+              )}
               <TileLayer
                 attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
                 url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
@@ -563,7 +538,7 @@ export function BaseMapViewport({
             </MapContainer>
           </div>
 
-          <div className="border-t border-border-subtle px-4 py-3">
+          <div className="map-viewport-footer border-t border-border-subtle px-4 py-3">
             <ul
               aria-label="Map marker locations"
               className="flex flex-wrap items-center gap-2"
@@ -607,7 +582,7 @@ export function BaseMapViewport({
                 );
               })}
             </ul>
-            {analysisContext && (
+            {analysisContext && showReportFooter && (
               <div className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-border-subtle pt-2 text-[11px] text-ink-muted">
                 <span>Linked report:</span>
                 <RiskTierBadge tier={analysisContext.riskTier} />

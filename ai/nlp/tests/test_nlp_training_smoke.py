@@ -286,3 +286,170 @@ def test_v2_trainer_options_calibration_coverage_and_probe_benchmark(
     probe_report = run_probe_benchmark(model_dir=saved_dir, threshold=0.50)
     assert probe_report["total_cases"] == 7
     assert len(probe_report["cases"]) == 7
+
+
+def test_prepare_commercial_v4_dataset_filters_noise_and_deduplicates(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Commercial v4 dataset builder filters prompt artifacts, excludes leaks, and writes audit."""
+    import csv
+
+    import ai.nlp.training.prepare_commercial_v4_dataset as comm_mod
+    from ai.nlp.datasets.schema import TextExample
+
+    bm_dir = tmp_path / "benchmarks"
+    nlp_ind = bm_dir / "nlp_independent"
+    nlp_ind.mkdir(parents=True)
+    liar_valid = nlp_ind / "liar2_valid.tsv"
+    liar_test = nlp_ind / "liar2_test.tsv"
+    liar_valid.write_text(
+        "text\tlabel\nValid political claim repeated across sets here.\treliable\n",
+        encoding="utf-8",
+    )
+    liar_test.write_text(
+        "text\tlabel\nHeld out liar test claim must never enter train.\tfake\n",
+        encoding="utf-8",
+    )
+
+    liar_train = tmp_path / "liar2_train.tsv"
+    with liar_train.open("w", encoding="utf-8", newline="") as handle:
+        w = csv.writer(handle, delimiter="\t")
+        w.writerow(["text", "label"])
+        w.writerow(["Held out liar test claim must never enter train.", "fake"])
+        for i in range(6):
+            w.writerow(
+                [
+                    f"Clean political economic statement reliable index {i} verified today.",
+                    "reliable",
+                ]
+            )
+            w.writerow(
+                [
+                    f"False political claim statement fake index {i} fabricated today.",
+                    "fake",
+                ]
+            )
+
+    monkeypatch.setattr(
+        comm_mod,
+        "_load_pubhealth_splits",
+        lambda: {
+            "train": [
+                TextExample(
+                    text=f"Clinical health study verified observation {i} from medical journal.",
+                    label="reliable",
+                    source_dataset="pubhealth_mit",
+                    example_id=f"ph-t-{i}",
+                    split="train",
+                )
+                for i in range(5)
+            ]
+            + [
+                TextExample(
+                    text=f"Unproven miracle health rumor cure {i} fabricated claim online.",
+                    label="fake",
+                    source_dataset="pubhealth_mit",
+                    example_id=f"ph-f-{i}",
+                    split="train",
+                )
+                for i in range(5)
+            ],
+            "valid": [
+                TextExample(
+                    text="Verified public health guidance report on seasonal vaccination today.",
+                    label="reliable",
+                    source_dataset="pubhealth_mit",
+                    example_id="ph-v-1",
+                    split="valid",
+                ),
+                TextExample(
+                    text="False vaccine microchip viral rumor claim shared across social feeds.",
+                    label="fake",
+                    source_dataset="pubhealth_mit",
+                    example_id="ph-v-2",
+                    split="valid",
+                ),
+            ],
+            "test": [
+                TextExample(
+                    text=(
+                        "Public health officials report routine water fluoridation "
+                        "safety study results."
+                    ),
+                    label="reliable",
+                    source_dataset="pubhealth_mit",
+                    example_id="ph-te-1",
+                    split="test",
+                ),
+                TextExample(
+                    text="Fake news blog says boiling lemon peels eliminates all tumors instantly.",
+                    label="fake",
+                    source_dataset="pubhealth_mit",
+                    example_id="ph-te-2",
+                    split="test",
+                ),
+            ],
+        },
+    )
+
+    intel_csv = tmp_path / "intel.csv"
+    with intel_csv.open("w", encoding="utf-8", newline="") as handle:
+        w = csv.writer(handle)
+        w.writerow(["output", "reasoning", "label", "model"])
+        w.writerow(
+            [
+                "Modified OUTPUT: broken artifact sentence should be dropped here.",
+                "",
+                "false",
+                "m",
+            ]
+        )
+        w.writerow(["Vaccines are a hoax debunked claim wrong label.", "", "true", "m"])
+        for i in range(6):
+            w.writerow(
+                [
+                    (
+                        "Peer reviewed climate monitoring recorded steady ocean "
+                        f"temperature trends example {i}."
+                    ),
+                    "",
+                    "true",
+                    "m",
+                ]
+            )
+            w.writerow(
+                [
+                    (
+                        "Leaked secret portal requires biometric scans before bank "
+                        f"accounts close example {i}."
+                    ),
+                    "",
+                    "false",
+                    "m",
+                ]
+            )
+
+    monkeypatch.setattr(
+        "huggingface_hub.hf_hub_download",
+        lambda repo, fn, repo_type=None: str(intel_csv),
+    )
+
+    out_dir = tmp_path / "out_comm"
+    comm_mod.build_commercial_v4_dataset(
+        output_dir=out_dir,
+        liar2_train_path=liar_train,
+        benchmarks_dir=bm_dir,
+        liar2_per_class=4,
+        pubhealth_per_class=3,
+        intel_per_class=3,
+        debias_per_class_per_source=1,
+        intel_valid_per_class=1,
+        seed=42,
+    )
+    audit = json.loads((out_dir / "dataset_audit.json").read_text(encoding="utf-8"))
+    assert audit["commercial_license_verified"] is True
+    train_txt = (out_dir / "train.tsv").read_text(encoding="utf-8")
+    assert "Modified OUTPUT" not in train_txt
+    assert "Held out liar test claim must never enter train" not in train_txt
+    assert (nlp_ind / "pubhealth_test.tsv").is_file()

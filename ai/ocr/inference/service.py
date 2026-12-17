@@ -12,10 +12,16 @@ from ai.ocr.engines.base import (
     OCREngineError,
     OCREngineProtocol,
     OCRModelUnavailableError,
+    RawTextBox,
 )
 from ai.ocr.engines.easyocr_engine import EasyOCREngine
 from ai.ocr.extraction.assembler import FrameOCRDetections, assemble_ocr_result
-from ai.ocr.preprocessing.enhance import preprocess_frame_for_ocr
+from ai.ocr.extraction.cleaner import is_ui_chrome_region
+from ai.ocr.preprocessing.enhance import (
+    PreprocessedFrame,
+    map_box_to_original_coords,
+    preprocess_frame_for_ocr,
+)
 from ai.ocr.preprocessing.validation import OCRValidationError, load_ocr_rgb_image
 from ai.ocr.preprocessing.video import extract_ocr_video_keyframes
 from shared.contracts.enums import ErrorCode, InputType, ModuleStatus
@@ -62,7 +68,7 @@ class OCRService:
         try:
             registry = ModelRegistry.load(self.config.registry_path)
         except RegistryError as exc:
-            warnings.append(f"registry_error:{exc}")
+            warnings.append(f"registry_error:{type(exc).__name__}")
             registry = ModelRegistry(
                 schema_version="1.0",
                 models={},
@@ -126,6 +132,87 @@ class OCRService:
             "model_id": engine.metadata.model_id,
             "languages": ",".join(engine.languages),
         }
+
+    def _box_is_ui_chrome(
+        self,
+        box: RawTextBox,
+        preprocessed: PreprocessedFrame,
+        input_type: InputType,
+    ) -> bool:
+        if not self.config.strip_ui_chrome:
+            return False
+        bbox = map_box_to_original_coords(
+            box.x_min,
+            box.y_min,
+            box.x_max,
+            box.y_max,
+            scale_x=preprocessed.scale_x,
+            scale_y=preprocessed.scale_y,
+            original_width=preprocessed.original_width,
+            original_height=preprocessed.original_height,
+            offset_x=preprocessed.offset_x,
+            offset_y=preprocessed.offset_y,
+            deskew_angle_deg=preprocessed.deskew_angle_deg,
+            processed_width=preprocessed.processed_width or None,
+            processed_height=preprocessed.processed_height or None,
+        )
+        if bbox is None:
+            return True
+        return is_ui_chrome_region(
+            box.text,
+            bbox=bbox,
+            image_width=preprocessed.original_width,
+            image_height=preprocessed.original_height,
+            input_type=input_type,
+        )
+
+    def _run_frame_ocr(
+        self,
+        engine: OCREngineProtocol,
+        preprocessed: PreprocessedFrame,
+        *,
+        input_type: InputType,
+    ) -> list[RawTextBox]:
+        raw_boxes = engine.detect_and_recognize(preprocessed.rgb_array)
+        refine_fn = getattr(engine, "refine_low_confidence_boxes", None)
+        if callable(refine_fn):
+            raw_boxes = refine_fn(
+                preprocessed.rgb_array,
+                raw_boxes,
+                min_confidence=self.config.min_confidence,
+                skip_fn=lambda b: self._box_is_ui_chrome(b, preprocessed, input_type),
+            )
+        return raw_boxes
+
+    def _needs_contrast_recovery(
+        self,
+        boxes: Sequence[RawTextBox],
+        preprocessed: PreprocessedFrame,
+        input_type: InputType,
+    ) -> bool:
+        non_chrome = [b for b in boxes if not self._box_is_ui_chrome(b, preprocessed, input_type)]
+        reliable = [b for b in non_chrome if b.confidence >= self.config.min_confidence]
+        weak = [
+            b
+            for b in non_chrome
+            if self.config.raw_confidence_floor <= b.confidence < self.config.min_confidence
+        ]
+        return len(reliable) < 2 and len(weak) > 0
+
+    def _recovery_score(
+        self,
+        boxes: Sequence[RawTextBox],
+        preprocessed: PreprocessedFrame,
+        input_type: InputType,
+    ) -> float:
+        score = 0.0
+        for box in boxes:
+            if box.confidence < self.config.min_confidence:
+                continue
+            if self._box_is_ui_chrome(box, preprocessed, input_type):
+                continue
+            score += float(len(box.text.strip())) * box.confidence
+        return score
 
     def extract(
         self,
@@ -259,18 +346,52 @@ class OCRService:
                     config=self.config,
                 )
                 warnings.extend(preprocessed.warnings)
-                raw_boxes = engine.detect_and_recognize(preprocessed.rgb_array)
-                frame_detections.append(
-                    FrameOCRDetections(
-                        frame_index=frame.frame_index,
-                        timestamp_seconds=frame.timestamp_seconds,
-                        width=preprocessed.original_width,
-                        height=preprocessed.original_height,
-                        scale_x=preprocessed.scale_x,
-                        scale_y=preprocessed.scale_y,
-                        boxes=raw_boxes,
-                    )
+                raw_boxes = self._run_frame_ocr(engine, preprocessed, input_type=input_type)
+                det = FrameOCRDetections(
+                    frame_index=frame.frame_index,
+                    timestamp_seconds=frame.timestamp_seconds,
+                    width=preprocessed.original_width,
+                    height=preprocessed.original_height,
+                    scale_x=preprocessed.scale_x,
+                    scale_y=preprocessed.scale_y,
+                    boxes=raw_boxes,
+                    offset_x=preprocessed.offset_x,
+                    offset_y=preprocessed.offset_y,
+                    deskew_angle_deg=preprocessed.deskew_angle_deg,
+                    processed_width=preprocessed.processed_width,
+                    processed_height=preprocessed.processed_height,
                 )
+
+                if (
+                    not is_video
+                    and getattr(engine, "supports_contrast_recovery", False)
+                    and self._needs_contrast_recovery(raw_boxes, preprocessed, input_type)
+                ):
+                    rec_prep = preprocess_frame_for_ocr(
+                        frame.rgb_array,
+                        input_type=input_type,
+                        config=self.config,
+                        contrast_recovery=True,
+                    )
+                    rec_boxes = self._run_frame_ocr(engine, rec_prep, input_type=input_type)
+                    if self._recovery_score(rec_boxes, rec_prep, input_type) > self._recovery_score(
+                        raw_boxes, preprocessed, input_type
+                    ):
+                        det = FrameOCRDetections(
+                            frame_index=frame.frame_index,
+                            timestamp_seconds=frame.timestamp_seconds,
+                            width=rec_prep.original_width,
+                            height=rec_prep.original_height,
+                            scale_x=rec_prep.scale_x,
+                            scale_y=rec_prep.scale_y,
+                            boxes=rec_boxes,
+                            offset_x=rec_prep.offset_x,
+                            offset_y=rec_prep.offset_y,
+                            deskew_angle_deg=rec_prep.deskew_angle_deg,
+                            processed_width=rec_prep.processed_width,
+                            processed_height=rec_prep.processed_height,
+                        )
+                frame_detections.append(det)
         except OCREngineError as exc:
             return OCRResult(
                 status=ModuleStatus.FAILURE,
@@ -284,14 +405,14 @@ class OCRService:
                 warnings=warnings,
                 processing_ms=int((time.perf_counter() - started) * 1000),
             )
-        except Exception as exc:
+        except Exception:
             return OCRResult(
                 status=ModuleStatus.FAILURE,
-                status_reason=f"Unexpected OCR failure: {exc}",
+                status_reason="Unexpected OCR engine failure.",
                 frames_sampled=frames_sampled,
                 error=ErrorDetail(
                     code=ErrorCode.INFERENCE_FAILURE,
-                    message=str(exc),
+                    message="OCR engine inference failed.",
                     retryable=True,
                 ),
                 warnings=warnings,

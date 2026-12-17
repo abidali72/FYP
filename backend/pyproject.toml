@@ -18,6 +18,10 @@ dependencies = [
     "alembic>=1.13.2,<2.0.0",
     "psycopg[binary]>=3.2.0,<4.0.0",
     "pyyaml>=6.0.1,<7.0.0",
+    "numpy>=1.26.0,<3.0.0",
+    "pillow>=10.4.0,<12.0.0",
+    "huggingface-hub>=0.24.0,<2.0.0",
+    "safetensors>=0.4.3,<1.0.0",
     "torch>=2.4.0,<3.0.0",
     "torchvision>=0.19.0,<1.0.0",
     "transformers>=4.45.0,<6.0.0",
@@ -57,6 +61,10 @@ src = [".", ".."]
 
 [tool.ruff.lint]
 select = ["E", "W", "F", "I", "B", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+"../scripts/build_evaluation_suites.py" = ["E501"]
+"scripts/build_evaluation_suites.py" = ["E501"]
 
 [tool.ruff.format]
 quote-style = "double"

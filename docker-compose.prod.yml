@@ -26,19 +26,30 @@ services:
       # this when unset; keep explicit for clarity).
       OPENAPI_ENABLED: ${OPENAPI_ENABLED:-false}
       WARMUP_ON_STARTUP: ${WARMUP_ON_STARTUP:-true}
-      # Only the bundled nginx may set X-Forwarded-For in this stack.
-      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-*}
+      # Trust only the Caddy service on the dedicated frontend network.
+      FORWARDED_ALLOW_IPS: "172.29.247.2"
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-misinfo_db}
-      CORS_ORIGINS: ${CORS_ORIGINS:-["http://localhost"]}
+      CORS_ORIGINS: "https://${PUBLIC_HOST:?set PUBLIC_HOST to a DNS hostname}"
+      VERIFICATION_ALLOW_LIVE: ${VERIFICATION_ALLOW_LIVE:-false}
+      GEOCODER_ALLOW_LIVE: ${GEOCODER_ALLOW_LIVE:-false}
       MODEL_REGISTRY_PATH: ./model_artifacts/registry.yaml
       VERIFY_MODEL_CHECKSUMS_ON_STARTUP: ${VERIFY_MODEL_CHECKSUMS_ON_STARTUP:-true}
       NLP_MODEL_HF_REPO: ${NLP_MODEL_HF_REPO:-}
+      NLP_CREDIBILITY_HF_REPO: ${NLP_CREDIBILITY_HF_REPO:-}
       HF_TOKEN: ${HF_TOKEN:-}
       NLP_MODEL_WEIGHTS_URL: ${NLP_MODEL_WEIGHTS_URL:-}
+      NLP_CREDIBILITY_WEIGHTS_URL: ${NLP_CREDIBILITY_WEIGHTS_URL:-}
+      VISION_FACE_DETECTOR_HF_REPO: ${VISION_FACE_DETECTOR_HF_REPO:-}
+      VISION_FACE_DETECTOR_WEIGHTS_URL: ${VISION_FACE_DETECTOR_WEIGHTS_URL:-}
+      VISION_DEEPFAKE_WEIGHTS_URL: ${VISION_DEEPFAKE_WEIGHTS_URL:-}
+      VISION_DEEPFAKE_HF_REPO: ${VISION_DEEPFAKE_HF_REPO:-}
+      VISION_MANIPULATION_WEIGHTS_URL: ${VISION_MANIPULATION_WEIGHTS_URL:-}
+      VISION_MANIPULATION_HF_REPO: ${VISION_MANIPULATION_HF_REPO:-}
+      NLP_MEDIA_BIAS_HF_REPO: ${NLP_MEDIA_BIAS_HF_REPO:-}
+      NLP_MEDIA_BIAS_WEIGHTS_URL: ${NLP_MEDIA_BIAS_WEIGHTS_URL:-}
       MEDIA_STORAGE_DIR: /app/storage/media
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
-    ports:
-      - "${BACKEND_PORT:-8000}:8000"
+    networks: [default, edge]
     volumes:
       - media_data:/app/storage/media
     depends_on:
@@ -50,10 +61,16 @@ services:
     build:
       context: .
       dockerfile: docker/backend.Dockerfile
-    command: ["sh", "-c", "PYTHONPATH=/app python -m app.workers.ingest_feeds"]
+    working_dir: /app/backend
+    command: ["python", "-m", "app.workers.ingest_feeds"]
+    healthcheck:
+      disable: true
     environment:
       APP_ENV: production
+      PYTHONPATH: /app
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-misinfo_db}
+      VERIFICATION_ALLOW_LIVE: ${VERIFICATION_ALLOW_LIVE:-false}
+      GEOCODER_ALLOW_LIVE: ${GEOCODER_ALLOW_LIVE:-false}
       MODEL_REGISTRY_PATH: ./model_artifacts/registry.yaml
       MEDIA_STORAGE_DIR: /app/storage/media
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
@@ -61,19 +78,36 @@ services:
       postgres:
         condition: service_healthy
       backend:
-        condition: service_started
+        condition: service_healthy
     restart: unless-stopped
 
   frontend:
     build:
       context: .
       dockerfile: docker/frontend.Dockerfile
+      target: production
+    environment:
+      PUBLIC_HOST: ${PUBLIC_HOST:?set PUBLIC_HOST to a DNS hostname}
+    networks:
+      edge:
+        ipv4_address: 172.29.247.2
     ports:
-      - "${FRONTEND_PORT:-80}:80"
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddy_data:/data
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
     restart: unless-stopped
 
+networks:
+  edge:
+    ipam:
+      config:
+        - subnet: 172.29.247.0/28
+
 volumes:
+  caddy_data:
   pgdata:
   media_data:

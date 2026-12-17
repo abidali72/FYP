@@ -240,6 +240,64 @@ describe("Leaflet geographical map and analysis history features", () => {
     ).toBeInTheDocument();
   });
 
+  it("clears stale pins and report links when switching to a missing analysis", async () => {
+    const first = "11111111-aaaa-4aaa-8aaa-111111111111";
+    const missing = "22222222-aaaa-4aaa-8aaa-222222222222";
+    vi.spyOn(analysisService, "listAnalyses").mockResolvedValue({
+      schema_version: SCHEMA_VERSION,
+      page: 1,
+      page_size: 20,
+      total: 2,
+      total_pages: 1,
+      has_next: false,
+      items: [first, missing].map((analysis_id) => ({
+        analysis_id,
+        input_type: "image",
+        status: "completed",
+        risk_tier: "low",
+        overall_risk_score: 0.25,
+        confidence: 0.85,
+        title_or_snippet: analysis_id,
+        location_count: 2,
+        created_at: "2026-11-28T10:00:00Z",
+        completed_at: "2026-11-28T10:00:01Z",
+      })),
+    });
+    vi.spyOn(analysisService, "getAnalysis")
+      .mockResolvedValueOnce(makeGeoReport(first))
+      .mockRejectedValue({
+        isAxiosError: true,
+        response: {
+          status: 404,
+          data: { error: { code: "ANALYSIS_NOT_FOUND", message: "Not found" } },
+        },
+      });
+    render(
+      <AppProviders>
+        <MemoryRouter initialEntries={[`/map?analysisId=${first}`]}>
+          <AppRoutes />
+        </MemoryRouter>
+      </AppProviders>,
+    );
+    await screen.findByText("Geneva, Switzerland");
+    fireEvent.change(
+      screen.getByLabelText("Select analysis for geographical view"),
+      { target: { value: missing } },
+    );
+    expect(await screen.findByText("Report unavailable")).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "Browse history" }),
+    ).toHaveAttribute("href", "/history");
+    expect(screen.queryByText("Geneva, Switzerland")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("link", { name: "Open full report" }),
+    ).not.toBeInTheDocument();
+    expect(document.querySelectorAll(".sentilliq-map-pin")).toHaveLength(0);
+    expect(
+      screen.getByRole("region", { name: "World map" }),
+    ).toBeInTheDocument();
+  });
+
   it("renders empty map state when geolocation returns zero coordinates", async () => {
     const emptyGeoId = "88888888-2222-4222-8222-222222222222";
     vi.spyOn(analysisService, "listAnalyses").mockResolvedValue({
@@ -354,6 +412,15 @@ describe("Leaflet geographical map and analysis history features", () => {
     });
 
     expect(screen.getByText("Higher credibility")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Grid view" }));
+    expect(screen.getByRole("button", { name: "Grid view" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByRole("link", { name: "View report" })).toHaveAttribute(
+      "href",
+      "/results/" + page1Id,
+    );
     expect(screen.getByText("Page 1 of 2")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /^Map$/i })).toHaveAttribute(
       "href",
@@ -394,7 +461,15 @@ describe("Leaflet geographical map and analysis history features", () => {
     await waitFor(() => {
       expect(screen.getByText("No matching analyses")).toBeInTheDocument();
     });
-    expect(listSpy).toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(
+      await screen.findByText("Page one credible article"),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("searchbox")).toHaveValue("");
+    expect(listSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ page: 1, search: undefined }),
+      expect.anything(),
+    );
   });
 
   it("clusters co-located map locations while preserving distant markers", () => {

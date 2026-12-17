@@ -1,0 +1,36 @@
+{
+  "model_id": "electra-small-credibility-commercial-v4",
+  "version": "4.0.0",
+  "task": "credibility",
+  "base_model": "google/electra-small-discriminator",
+  "labels": [
+    "reliable",
+    "fake"
+  ],
+  "label_polarity": {
+    "reliable": "reliable",
+    "fake": "fake"
+  },
+  "label_slant": null,
+  "biased_label": null,
+  "max_length": 128,
+  "temperature": 1.44,
+  "calibrated": true,
+  "is_baseline": false,
+  "training_datasets": [
+    "chengxuphd/liar2 (Apache-2.0, balanced + bidirectionally style-debiased)",
+    "OpenMed/PubHealth-Processed (neemakot/Health-Fact-Checking, MIT, balanced + bidirectionally style-debiased)",
+    "Intel/misinformation-guard (CDLA-Permissive-2.0, noise-filtered balanced + bidirectionally style-debiased)"
+  ],
+  "dataset_label_scheme": "FAKENEWSNET_BINARY",
+  "license": "Apache-2.0 base (google/electra-small-discriminator); commercial datasets: chengxuphd/liar2 (Apache-2.0) + OpenMed/PubHealth-Processed (MIT) + Intel/misinformation-guard (CDLA-Permissive-2.0)",
+  "source_url": null,
+  "source_revision": null,
+  "preprocessing_version": "1.0.0",
+  "created_at": "2026-12-17T12:40:19.808889Z",
+  "metrics_files": [
+    "eval_test.json",
+    "eval_liar2_test.json",
+    "eval_pubhealth_test.json"
+  ]
+}

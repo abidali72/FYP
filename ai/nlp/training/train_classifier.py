@@ -166,7 +166,24 @@ def train_from_config(
 
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
     amp_enabled = bool(config.use_amp and device == "cuda")
-    scaler = torch.amp.GradScaler("cuda", enabled=amp_enabled) if amp_enabled else None
+    amp_dtype = torch.float32
+    scaler = None
+    if amp_enabled:
+        if torch.cuda.is_bf16_supported():
+            amp_dtype = torch.bfloat16
+        elif (
+            getattr(model.config, "model_type", "") in {"deberta-v2", "deberta"}
+            or "deberta" in config.base_model.lower()
+        ):
+            amp_enabled = False
+            print(
+                "Disabling fp16 AMP for DeBERTa on non-bf16 GPU to prevent attention overflow; "
+                "training in fp32.",
+                flush=True,
+            )
+        else:
+            amp_dtype = torch.float16
+            scaler = torch.amp.GradScaler("cuda", enabled=True)
 
     target_dir = (output_dir if output_dir is not None else config.resolved_output_dir()).resolve()
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -206,13 +223,20 @@ def train_from_config(
                 key: val.to(device) if hasattr(val, "to") else val for key, val in encoded.items()
             }
 
-            amp_ctx = (
-                torch.amp.autocast("cuda", dtype=torch.float16) if amp_enabled else nullcontext()
-            )
+            amp_ctx = torch.amp.autocast("cuda", dtype=amp_dtype) if amp_enabled else nullcontext()
             with amp_ctx:
                 logits = model(**moved).logits
                 raw_loss = criterion(logits, batch_targets)
                 scaled_loss = raw_loss / float(grad_accum)
+
+            if not torch.isfinite(raw_loss).item():
+                print(
+                    f"WARNING: non-finite loss at epoch {epoch_idx} batch {batch_step}; "
+                    "skipping batch.",
+                    flush=True,
+                )
+                optimizer.zero_grad()
+                continue
 
             if scaler is not None:
                 scaler.scale(scaled_loss).backward()

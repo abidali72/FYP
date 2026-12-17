@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 from ai.base.fetch import (
     ModelChecksumError,
     ModelDeliveryError,
+    build_release_preflight,
     ensure_registered_models,
     verify_present_models,
 )
@@ -251,3 +252,152 @@ def test_repo_registered_vision_weights_match_registry_sha256() -> None:
         pytest.skip("Vision artifacts are gitignored and not downloaded in this checkout.")
     for role in ("vision_face_detector", "vision_deepfake", "vision_manipulation"):
         assert role in verified
+
+
+def test_vision_role_hf_repo_delivery_skips_cache_and_preflight_audits(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """<ROLE>_HF_REPO fetches vision weights without .cache and preflight reports blockers."""
+    src_dir = tmp_path / "hf_vision_src"
+    src_dir.mkdir()
+    weights = src_dir / "model.safetensors"
+    weights.write_bytes(b"synthetic-convnext-v3-weights")
+    (src_dir / "model_card.json").write_text('{"model_id": "v3"}', encoding="utf-8")
+    expected_sha = sha256_file(weights)
+
+    registry_path = tmp_path / "model_artifacts" / "registry.yaml"
+    register_model(
+        registry_path,
+        "vision_deepfake",
+        RegistryEntry(
+            model_id="convnext-tiny-deepfake-v3-gpu",
+            version="3.0.0",
+            task="deepfake",
+            runtime="pytorch",
+            path="vision/convnext-tiny-deepfake-v3-gpu",
+            weights_sha256=expected_sha,
+            base_model="torchvision/convnext_tiny",
+            license="BSD-3-Clause; MIT",
+            commercial_use_approved=True,
+        ),
+    )
+
+    preflight_missing = build_release_preflight(registry_path)
+    assert preflight_missing["release_ready"] is False
+    assert preflight_missing["cold_boot_ready"] is False
+    assert "missing_cold_start_delivery:vision_deepfake" in preflight_missing["required_blockers"]
+
+    monkeypatch.setenv("VISION_DEEPFAKE_HF_REPO", "boy53/sentilliq-convnext-deepfake-v3")
+    preflight_with_env = build_release_preflight(registry_path)
+    assert preflight_with_env["roles"]["vision_deepfake"]["delivery_source"] == "env_hf_repo"
+    assert preflight_with_env["roles"]["vision_deepfake"]["blockers"] == []
+    assert (
+        "unconfigured_remote_delivery:vision_deepfake"
+        not in preflight_with_env["cold_boot_blockers"]
+    )
+
+    def _fake_snapshot_download(*, repo_id: str, local_dir: str, token: str | None = None) -> str:
+        del repo_id, token
+        dest = Path(local_dir)
+        dest.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(weights, dest / "model.safetensors")
+        shutil.copy2(src_dir / "model_card.json", dest / "model_card.json")
+        cache_dir = dest / ".cache"
+        cache_dir.mkdir()
+        (cache_dir / "temp.lock").write_text("stale", encoding="utf-8")
+        return str(dest)
+
+    monkeypatch.setitem(
+        sys.modules,
+        "huggingface_hub",
+        types.SimpleNamespace(snapshot_download=_fake_snapshot_download),
+    )
+
+    outcomes = ensure_registered_models(registry_path, strict=True, release=False)
+    assert outcomes[0].status == "downloaded"
+    assert outcomes[0].sha256 == expected_sha
+    target_dir = tmp_path / "model_artifacts" / "vision" / "convnext-tiny-deepfake-v3-gpu"
+    assert not (target_dir / ".cache").exists()
+    assert fetch_main(["--registry", str(registry_path), "--preflight", "--release", "--json"]) == 1
+
+
+def test_mediapipe_face_detector_builtin_delivery_and_publish_dry_run(
+    tmp_path: Path,
+) -> None:
+    """Verify builtin MediaPipe delivery and publish dry-run approval enforcement."""
+    from scripts.publish_models_hf import main as publish_main
+
+    registry_path = tmp_path / "model_artifacts" / "registry.yaml"
+    mp_dir = tmp_path / "model_artifacts" / "vision" / "mediapipe_face_detector"
+    mp_dir.mkdir(parents=True)
+    onnx_file = mp_dir / "face_detector.onnx"
+    onnx_file.write_bytes(b"mp-onnx-bytes")
+    (mp_dir / "face_detector.data").write_bytes(b"mp-data-bytes")
+
+    register_model(
+        registry_path,
+        "vision_face_detector",
+        RegistryEntry(
+            model_id="mediapipe-face-detector",
+            version="1.0.0",
+            task="face_detection",
+            runtime="onnx",
+            path="vision/mediapipe_face_detector",
+            weights_sha256=sha256_file(onnx_file),
+            is_baseline=True,
+            calibrated=False,
+            license="Apache-2.0 (Google MediaPipe BlazeFace / Qualcomm AI Hub ONNX)",
+            commercial_use_approved=True,
+        ),
+    )
+
+    preflight = build_release_preflight(registry_path)
+    face_rep = preflight["roles"]["vision_face_detector"]
+    assert face_rep["approved_for_release"] is True
+    assert face_rep["delivery_source"] == "builtin_vision"
+    assert face_rep["blockers"] == []
+
+    # Unapproved required role fails publish_models_hf unless overridden
+    register_model(
+        registry_path,
+        "nlp_credibility",
+        RegistryEntry(
+            model_id="unapproved-cred",
+            version="1.0.0",
+            task="credibility",
+            runtime="pytorch",
+            path="nlp/unapproved-cred",
+            weights_sha256="a" * 64,
+            license="Research-only",
+            commercial_use_approved=False,
+        ),
+    )
+    assert (
+        publish_main(
+            [
+                "--registry",
+                str(registry_path),
+                "--roles",
+                "nlp_credibility",
+                "--namespace",
+                "demo-org",
+                "--dry-run",
+            ]
+        )
+        == 2
+    )
+    assert (
+        publish_main(
+            [
+                "--registry",
+                str(registry_path),
+                "--roles",
+                "vision_face_detector",
+                "--namespace",
+                "demo-org",
+                "--dry-run",
+            ]
+        )
+        == 0
+    )

@@ -1,0 +1,15 @@
+{
+  "model_id": "mediapipe-face-detector",
+  "version": "1.0.0",
+  "architecture": "mediapipe_blazeface_onnx",
+  "license": "Apache-2.0 (Google MediaPipe BlazeFace / zmurez/MediaPipePyTorch / Qualcomm AI Hub ONNX)",
+  "training_datasets": [
+    "Google MediaPipe proprietary face detection dataset (non-WIDER-FACE)"
+  ],
+  "external_data_file": "face_detector.data",
+  "external_data_sha256": "990a8bec20de1515437cafdae3f5debbc6961ae3e2e6e9f78522853c036d618c",
+  "source_url": "https://huggingface.co/Heliosoph/mediapipe-face-onnx",
+  "source_revision": "40558a441d87663a533137cefb838e853ef491da",
+  "license_file": "LICENSE.md",
+  "created_at": "2026-12-16T15:41:45.822771+00:00"
+}

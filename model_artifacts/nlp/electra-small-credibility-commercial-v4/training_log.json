@@ -1,0 +1,51 @@
+{
+  "model_id": "electra-small-credibility-commercial-v4",
+  "version": "4.0.0",
+  "task": "credibility",
+  "base_model": "google/electra-small-discriminator",
+  "device": "cpu",
+  "amp_enabled": false,
+  "gradient_accumulation_steps": 1,
+  "label_smoothing": 0.02,
+  "frozen_parameter_tensors": 0,
+  "seed": 42,
+  "started_at": "2026-12-17T12:25:32.219542+00:00",
+  "finished_at": "2026-12-17T12:40:19.808889+00:00",
+  "torch_version": "2.15.0+cpu",
+  "transformers_version": "5.24.1",
+  "split_sizes": {
+    "train": 3091,
+    "valid": 1958,
+    "test": 2574
+  },
+  "train_label_distribution": {
+    "fake": 1547,
+    "reliable": 1544
+  },
+  "leakage_counts": {
+    "train_duplicates_removed": 0,
+    "valid_leakage_removed": 0,
+    "test_leakage_removed": 0
+  },
+  "epochs": [
+    {
+      "epoch": 1,
+      "train_loss": 0.640402,
+      "valid_accuracy": 0.720633,
+      "valid_macro_f1": 0.720486
+    },
+    {
+      "epoch": 2,
+      "train_loss": 0.491073,
+      "valid_accuracy": 0.737998,
+      "valid_macro_f1": 0.737406
+    },
+    {
+      "epoch": 3,
+      "train_loss": 0.387702,
+      "valid_accuracy": 0.741573,
+      "valid_macro_f1": 0.741504
+    }
+  ],
+  "best_valid_macro_f1": 0.741504
+}

@@ -6,6 +6,7 @@ import hashlib
 import html
 import re
 import xml.etree.ElementTree as ET
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
@@ -28,8 +29,11 @@ from app.db.intelligence_models import (
 )
 from app.db.models import Workspace
 from app.db.session import session_scope
-from app.services.event_clustering import different_event_date
-from app.services.news_scraper import news_url_key
+from app.services.event_clustering import (
+    _extract_event_proper_entities,
+    has_conflicting_event_details,
+)
+from app.services.news_scraper import PAKISTANI_NEWS_CHANNELS, news_url_key, sitemap_slug_title
 from app.services.outbound_http import PublicHTTPTransport, clean_external_text, parse_external_xml
 from app.services.rag_retrieval import tokenize_terms
 from app.utils.datetime import utc_now
@@ -100,9 +104,50 @@ def _xml_name(element: ET.Element) -> str:
 
 def parse_feed(payload: bytes, url: str) -> list[FeedItem]:
     root = parse_external_xml(payload)
-    if _xml_name(root) not in {"rss", "feed", "RDF"}:
-        raise ET.ParseError("Expected an RSS or Atom feed.")
+    root_name = _xml_name(root)
+    if root_name not in {"rss", "feed", "RDF", "urlset"}:
+        raise ET.ParseError("Expected an RSS, Atom, or news sitemap feed.")
     items: dict[str, FeedItem] = {}
+    if root_name == "urlset":
+        for url_el in root:
+            if _xml_name(url_el) != "url":
+                continue
+            loc = ""
+            lastmod = ""
+            news_title = ""
+            pub_date = ""
+            news_lang = ""
+            for child in url_el:
+                name = _xml_name(child)
+                if name == "loc":
+                    loc = (child.text or "").strip()
+                elif name == "lastmod":
+                    lastmod = (child.text or "").strip()
+                elif name == "news":
+                    for news_child in child:
+                        news_name = _xml_name(news_child)
+                        if news_name == "title":
+                            news_title = _feed_text("".join(news_child.itertext()), 500)
+                        elif news_name == "publication_date":
+                            pub_date = (news_child.text or "").strip()
+                        elif news_name == "language":
+                            news_lang = (news_child.text or "").strip().lower()
+            if news_lang and not news_lang.startswith("en"):
+                continue
+            target = _feed_url(loc, url) if loc else None
+            if not target:
+                continue
+            title = news_title or (sitemap_slug_title(target) or "")
+            if not title:
+                continue
+            items.setdefault(
+                news_url_key(target),
+                FeedItem(target, title[:500], "", _feed_date(pub_date or lastmod)),
+            )
+            if len(items) >= 100:
+                break
+        return list(items.values())
+
     for entry in root.iter():
         if _xml_name(entry) not in {"item", "entry"}:
             continue
@@ -132,14 +177,71 @@ def parse_feed(payload: bytes, url: str) -> list[FeedItem]:
     return list(items.values())
 
 
-def claim_due_source(db: Session, now: datetime) -> FeedLease | None:
-    eligible = (
+_FEED_SYNONYM_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bstate\s+bank\s+of\s+pakistan\b|\bsbp\b", re.IGNORECASE), "sbp"),
+    (re.compile(r"\binternational\s+monetary\s+fund\b|\bimf\b", re.IGNORECASE), "imf"),
+    (re.compile(r"\beuropean\s+central\s+bank\b|\becb\b", re.IGNORECASE), "ecb"),
+    (re.compile(r"\bworld\s+health\s+organization\b|\bwho\b", re.IGNORECASE), "who"),
+    (re.compile(r"\bunited\s+nations\b|\bu\.?n\.?\b", re.IGNORECASE), "un"),
+    (re.compile(r"\bkhyber\s+pakhtunkhwa\b|\bkpk\b", re.IGNORECASE), "kpk"),
+    (
+        re.compile(r"\b(?:reduces|reduced|lowers|lowered|slashes|slashed|cuts)\b", re.IGNORECASE),
+        "cut",
+    ),
+    (
+        re.compile(r"\b(?:hikes|hiked|raises|raised|increases|increased)\b", re.IGNORECASE),
+        "increase",
+    ),
+    (re.compile(r"\b(?:holds|held|keeps|kept|maintains|maintained)\b", re.IGNORECASE), "hold"),
+)
+
+
+def _canonical_feed_tokens(title: str, summary: str = "") -> tuple[set[str], set[str]]:
+    def _expand(text: str) -> set[str]:
+        normalized = text
+        for pattern, canon in _FEED_SYNONYM_PATTERNS:
+            normalized = pattern.sub(f" {canon} ", normalized)
+        tokens = set(tokenize_terms(normalized))
+        for _pattern, canon in _FEED_SYNONYM_PATTERNS:
+            if re.search(rf"\b{re.escape(canon)}\b", normalized, re.IGNORECASE):
+                tokens.add(canon)
+        return tokens
+
+    title_tokens = _expand(title)
+    lead_summary = summary.split(".")[0][:220] if summary else ""
+    combined_tokens = _expand(f"{title} {lead_summary}".strip()) if lead_summary else title_tokens
+    return title_tokens, combined_tokens
+
+
+def _cosine_similarity(vec_a: Sequence[float], vec_b: Sequence[float]) -> float:
+    dot = sum(float(a) * float(b) for a, b in zip(vec_a, vec_b, strict=False))
+    norm_a = sum(float(a) * float(a) for a in vec_a) ** 0.5
+    norm_b = sum(float(b) * float(b) for b in vec_b) ** 0.5
+    if norm_a <= 1e-12 or norm_b <= 1e-12:
+        return 0.0
+    return dot / (norm_a * norm_b)
+
+
+def claim_due_source(
+    db: Session,
+    now: datetime,
+    *,
+    workspace_id: UUID | None = None,
+    force_due: bool = False,
+    exclude_source_ids: set[UUID] | None = None,
+) -> FeedLease | None:
+    eligible = [
         InformationSource.enabled.is_(True),
-        InformationSource.next_poll_at <= now,
         or_(
             InformationSource.lease_expires_at.is_(None), InformationSource.lease_expires_at <= now
         ),
-    )
+    ]
+    if workspace_id is not None:
+        eligible.append(InformationSource.workspace_id == workspace_id)
+    if not force_due:
+        eligible.append(InformationSource.next_poll_at <= now)
+    if exclude_source_ids:
+        eligible.append(InformationSource.id.notin_(exclude_source_ids))
     selected = db.scalar(
         select(InformationSource)
         .where(*eligible)
@@ -168,7 +270,13 @@ def claim_due_source(db: Session, now: datetime) -> FeedLease | None:
 
 
 def _pick_event(
-    db: Session, source: InformationSource, item: FeedItem, url_hash: str, now: datetime
+    db: Session,
+    source: InformationSource,
+    item: FeedItem,
+    url_hash: str,
+    now: datetime,
+    *,
+    sentence_embedder: object | None = None,
 ) -> IntelligenceEvent:
     workspace_id = source.workspace_id
     canonical = db.scalar(
@@ -195,32 +303,84 @@ def _pick_event(
         )
         .exists()
     )
-    candidates = db.scalars(
-        select(IntelligenceEvent)
-        .where(
-            IntelligenceEvent.workspace_id == workspace_id,
-            IntelligenceEvent.event_time.between(
-                event_time - _EVENT_WINDOW, event_time + _EVENT_WINDOW
-            ),
-            IntelligenceEvent.state.in_(("open", "investigating")),
-            ~already_reported_here,
+    candidates = list(
+        db.scalars(
+            select(IntelligenceEvent)
+            .where(
+                IntelligenceEvent.workspace_id == workspace_id,
+                IntelligenceEvent.event_time.between(
+                    event_time - _EVENT_WINDOW, event_time + _EVENT_WINDOW
+                ),
+                IntelligenceEvent.state.in_(("open", "investigating")),
+                ~already_reported_here,
+            )
+            .order_by(IntelligenceEvent.updated_at.desc())
+            .limit(100)
         )
-        .order_by(IntelligenceEvent.updated_at.desc())
-        .limit(100)
     )
-    tokens = set(tokenize_terms(item.title))
-    best = None
-    best_score = 0.74
+    title_tokens, combined_tokens = _canonical_feed_tokens(item.title, item.summary)
+    item_ents = _extract_event_proper_entities(item.title)
+
+    compatible: list[IntelligenceEvent] = []
     for event in candidates:
-        if different_event_date(item.title, event.title):
+        if not has_conflicting_event_details(item.title, event.title):
+            compatible.append(event)
+
+    sem_scores: dict[UUID, float] = {}
+    if (
+        compatible
+        and sentence_embedder is not None
+        and hasattr(sentence_embedder, "is_available")
+        and sentence_embedder.is_available()
+        and hasattr(sentence_embedder, "embed_texts")
+    ):
+        try:
+            shortlist = compatible[:24]
+            vecs = sentence_embedder.embed_texts(
+                [item.title, *(event.title for event in shortlist)]
+            )
+            if len(vecs) == len(shortlist) + 1:
+                for event, e_vec in zip(shortlist, vecs[1:], strict=True):
+                    sem_scores[event.id] = _cosine_similarity(vecs[0], e_vec)
+        except Exception:
+            sem_scores = {}
+
+    best = None
+    best_score = 0.0
+    for event in compatible:
+        other_tokens, _ = _canonical_feed_tokens(event.title)
+        if not title_tokens or not other_tokens:
             continue
-        other = set(tokenize_terms(event.title))
-        common = tokens & other
-        if len(common) < 3:
-            continue
-        score = len(common) / len(tokens | other)
-        if score >= best_score:
-            best, best_score = event, score
+        common = title_tokens & other_tokens
+        lead_common = combined_tokens & other_tokens
+        shared_ents = item_ents & _extract_event_proper_entities(event.title)
+        sem = sem_scores.get(event.id)
+
+        jaccard = len(common) / len(title_tokens | other_tokens)
+        overlap = len(common) / min(len(title_tokens), len(other_tokens))
+        lead_overlap = len(lead_common) / min(len(combined_tokens), len(other_tokens))
+
+        matched = False
+        score = 0.0
+        if len(common) >= 3 and (
+            jaccard >= 0.42
+            or (len(common) >= 4 and overlap >= 0.65)
+            or (shared_ents and (jaccard >= 0.34 or overlap >= 0.58))
+        ):
+            matched = True
+            score = max(jaccard, 0.85 * overlap)
+        elif shared_ents and len(lead_common) >= 4 and lead_overlap >= 0.62:
+            matched = True
+            score = 0.78 * lead_overlap
+        elif sem is not None and sem >= 0.72 and (len(lead_common) >= 2 or bool(shared_ents)):
+            matched = True
+            score = max(jaccard, sem * 0.90)
+
+        if matched:
+            if sem is not None:
+                score = (0.60 * score) + (0.40 * sem)
+            if score > best_score:
+                best, best_score = event, score
     if best is not None:
         return best
     event = IntelligenceEvent(
@@ -241,6 +401,8 @@ def _persist_item(
     item: FeedItem,
     now: datetime,
     watches: list[WatchRule],
+    *,
+    sentence_embedder: object | None = None,
 ) -> str | None:
     url_hash = hashlib.sha256(news_url_key(item.url).encode("utf-8")).hexdigest()
     report = db.scalar(
@@ -259,7 +421,7 @@ def _persist_item(
         assert event is not None
         action = "updated"
     else:
-        event = _pick_event(db, source, item, url_hash, now)
+        event = _pick_event(db, source, item, url_hash, now, sentence_embedder=sentence_embedder)
         report = IngestedReport(
             workspace_id=source.workspace_id,
             source_id=source.id,
@@ -346,12 +508,13 @@ def _safe_validator(value: str | None) -> str | None:
     return value
 
 
-def ingest_next_source(settings: Settings) -> bool:
-    """Run one bounded feed poll, committing results only for the active lease holder."""
-    with session_scope(settings) as db:
-        lease = claim_due_source(db, utc_now())
-    if lease is None:
-        return False
+def _execute_leased_poll(
+    settings: Settings,
+    lease: FeedLease,
+    *,
+    sentence_embedder: object | None = None,
+) -> tuple[bool, int, int]:
+    """Fetch, parse, and persist one leased feed; return (succeeded, added, updated)."""
     failure = None
     try:
         items, response_headers = _read_feed(lease)
@@ -367,6 +530,9 @@ def ingest_next_source(settings: Settings) -> bool:
         )
 
     now = utc_now()
+    added = 0
+    updated = 0
+    succeeded = False
     with session_scope(settings) as db:
         source = db.scalar(
             select(InformationSource)
@@ -378,7 +544,7 @@ def ingest_next_source(settings: Settings) -> bool:
             .with_for_update()
         )
         if source is None:
-            return True
+            return False, 0, 0
         run = db.get(IngestionRun, lease.run_id)
         assert run is not None
         if not source.enabled:
@@ -404,16 +570,121 @@ def ingest_next_source(settings: Settings) -> bool:
                 )
             )
             for item in items or ():
-                action = _persist_item(db, source, item, now, watches)
-                run.reports_added += int(action == "reported")
-                run.reports_changed += int(action == "updated")
+                action = _persist_item(
+                    db, source, item, now, watches, sentence_embedder=sentence_embedder
+                )
+                if action == "reported":
+                    run.reports_added += 1
+                    added += 1
+                elif action == "updated":
+                    run.reports_changed += 1
+                    updated += 1
             if items is not None:
                 source.etag = _safe_validator(response_headers.get("etag"))
                 source.last_modified = _safe_validator(response_headers.get("last-modified"))
             source.last_success_at = now
             source.failure_count, source.last_error = 0, None
             delay, run.state = source.interval_seconds, "completed"
+            succeeded = True
         source.next_poll_at = now + timedelta(seconds=delay)
         source.lease_token = source.lease_expires_at = None
         run.completed_at = now
+    return succeeded, added, updated
+
+
+def ingest_next_source(settings: Settings) -> bool:
+    """Run one bounded feed poll, committing results only for the active lease holder."""
+    with session_scope(settings) as db:
+        lease = claim_due_source(db, utc_now())
+    if lease is None:
+        return False
+    _execute_leased_poll(settings, lease)
     return True
+
+
+def ingest_workspace_sources(
+    settings: Settings,
+    workspace_id: UUID,
+    *,
+    max_sources: int = 8,
+    force_due: bool = True,
+    sentence_embedder: object | None = None,
+) -> dict[str, int]:
+    """Poll active feeds in one workspace on demand and return ingestion counters."""
+    polled = 0
+    succeeded = 0
+    failed = 0
+    added = 0
+    updated = 0
+    seen_sources: set[UUID] = set()
+    for _ in range(max(1, max_sources)):
+        with session_scope(settings) as db:
+            lease = claim_due_source(
+                db,
+                utc_now(),
+                workspace_id=workspace_id,
+                force_due=force_due,
+                exclude_source_ids=seen_sources or None,
+            )
+        if lease is None:
+            break
+        seen_sources.add(lease.source_id)
+        polled += 1
+        ok, new_reports, changed_reports = _execute_leased_poll(
+            settings,
+            lease,
+            sentence_embedder=sentence_embedder,
+        )
+        if ok:
+            succeeded += 1
+        else:
+            failed += 1
+        added += new_reports
+        updated += changed_reports
+    return {
+        "polled_sources": polled,
+        "succeeded_sources": succeeded,
+        "failed_sources": failed,
+        "reports_added": added,
+        "reports_updated": updated,
+    }
+
+
+def register_pakistani_sources(
+    db: Session,
+    workspace_id: UUID,
+    *,
+    interval_seconds: int = 900,
+    include_urdu: bool = False,
+) -> list[InformationSource]:
+    """Idempotently register all curated Pakistani news channel feeds for a workspace."""
+    db.scalar(select(Workspace.id).where(Workspace.id == workspace_id).with_for_update())
+    existing_urls = set(
+        db.scalars(
+            select(InformationSource.url).where(InformationSource.workspace_id == workspace_id)
+        )
+    )
+    now = utc_now()
+    created: list[InformationSource] = []
+    for channel in PAKISTANI_NEWS_CHANNELS:
+        if not channel.listing_urls:
+            continue
+        if not include_urdu and channel.language != "en":
+            continue
+        feed_url = channel.listing_urls[0]
+        if feed_url in existing_urls:
+            continue
+        source = InformationSource(
+            workspace_id=workspace_id,
+            name=channel.name,
+            url=feed_url,
+            permission_note=f"Curated Pakistani news channel feed ({channel.domain}).",
+            interval_seconds=max(300, min(86400, interval_seconds)),
+            next_poll_at=now,
+        )
+        db.add(source)
+        created.append(source)
+        existing_urls.add(feed_url)
+    if created:
+        db.flush()
+    return created

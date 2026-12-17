@@ -1,49 +1,51 @@
 schema_version: '1.0'
 models:
   nlp_credibility:
-    model_id: distilroberta-base-credibility-v3-4
-    version: 3.4.0
+    model_id: electra-small-credibility-commercial-v4
+    version: 4.0.0
     task: credibility
     runtime: pytorch
-    path: nlp/distilroberta-base-credibility-v3-4
-    weights_sha256: 59eb75d12754312b541d4511423123d2cb66f635afd50e57eae1518638deb109
-    base_model: model_artifacts/nlp/distilroberta-base-credibility-v3-3
+    path: nlp/electra-small-credibility-commercial-v4
+    weights_sha256: 2459c60038cff602404575bcbaa37ff7cf41ac08418dd8c49c30d3df76d1a7d9
+    base_model: google/electra-small-discriminator
     is_baseline: false
     calibrated: true
-    license: Research-only combined corpus (LIAR + LIAR2 Apache-2.0 + GonzaloA/fake_news);
-      Apache-2.0 base (distilbert/distilroberta-base)
-    commercial_use_approved: false
+    license: 'Apache-2.0 base (google/electra-small-discriminator); commercial datasets:
+      chengxuphd/liar2 (Apache-2.0) + OpenMed/PubHealth-Processed (MIT) + Intel/misinformation-guard
+      (CDLA-Permissive-2.0)'
+    commercial_use_approved: true
   vision_face_detector:
-    model_id: yunet-face-detector
-    version: 2023mar
+    model_id: mediapipe-face-detector
+    version: 1.0.0
     task: face_detection
     runtime: onnx
-    path: vision/yunet_face_detector
-    weights_sha256: 8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4
+    path: vision/mediapipe_face_detector
+    weights_sha256: 7455604fc33f56a5f90b9489ef0fc30d8d8921c23b03ac1c74b95c9a2eb47108
     base_model: null
     is_baseline: true
     calibrated: false
-    license: MIT (OpenCV Zoo YuNet)
-    commercial_use_approved: false
+    license: Apache-2.0 (Google MediaPipe BlazeFace / zmurez/MediaPipePyTorch / Qualcomm
+      AI Hub ONNX)
+    commercial_use_approved: true
   vision_deepfake:
-    model_id: efficientnet-b0-deepfake-commercial
-    version: 1.0.0
+    model_id: efficientnet-b0-deepfake-v2-gpu
+    version: 2.0.0
     task: deepfake
     runtime: pytorch
-    path: vision/effnet_b0_deepfake_commercial
-    weights_sha256: 7598da22c76af11de91c920994abf7002446a01745a49dc8bdcf8a07565a7caa
+    path: vision/efficientnet-b0-deepfake-v2-gpu
+    weights_sha256: 079a2721c81164cf05bde104c44154db29b8f75e89ae927b52f5ae3ef43321f2
     base_model: torchvision/efficientnet_b0
     is_baseline: false
     calibrated: true
     license: BSD-3-Clause (torchvision EfficientNet-B0); MIT (Sowaiba01/Deepfake)
     commercial_use_approved: true
   vision_manipulation:
-    model_id: efficientnet-b0-manipulation-commercial
-    version: 1.0.0
+    model_id: efficientnet-b0-manipulation-v2-gpu
+    version: 2.0.0
     task: manipulation
     runtime: pytorch
-    path: vision/effnet_b0_manipulation_commercial
-    weights_sha256: bacf07f2c25108957ea0cfc474741ed1718182f6ecf0c78e6d43cff51d31eb49
+    path: vision/efficientnet-b0-manipulation-v2-gpu
+    weights_sha256: 21e5bfad6e0dc33ae9385387e41ca57bdfc3fda87ae5ba27dad8264bc7493852
     base_model: torchvision/efficientnet_b0
     is_baseline: false
     calibrated: true
@@ -97,4 +99,28 @@ models:
     is_baseline: false
     calibrated: false
     license: Apache-2.0 (per Hugging Face model card)
+    commercial_use_approved: false
+  urdu_translator:
+    model_id: opus-mt-ur-en
+    version: 1.0.0
+    task: translation
+    runtime: pytorch
+    path: nlp/urdu-translator
+    weights_sha256: e6638e354b34cdddf2d3ba0f9d81d1bf54ec5fc5f5cbc639a780f80cb63bc8e5
+    base_model: Helsinki-NLP/opus-mt-ur-en
+    is_baseline: false
+    calibrated: false
+    license: CC-BY-4.0 / Apache-2.0 (Helsinki-NLP/opus-mt-ur-en)
+    commercial_use_approved: false
+  nlp_media_bias:
+    model_id: political-bias-bert
+    version: 1.0.0
+    task: media_bias
+    runtime: pytorch
+    path: nlp/political-bias-bert
+    weights_sha256: d67eb91303d07d269a4b416ecabbc9b7766055607819acb840268ce5cb42095f
+    base_model: bucketresearch/politicalBiasBERT
+    is_baseline: true
+    calibrated: false
+    license: MIT (per Hugging Face model card)
     commercial_use_approved: false

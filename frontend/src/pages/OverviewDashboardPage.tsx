@@ -1,14 +1,6 @@
-import { PageHeader } from "../components/common/PageHeader";
 import { OverviewDashboardFeature } from "../features/dashboard/OverviewDashboardFeature";
+import "./OverviewDashboardPage.css";
 
 export function OverviewDashboardPage() {
-  return (
-    <div>
-      <PageHeader
-        title="Overview"
-        description="Recent analyses and system status."
-      />
-      <OverviewDashboardFeature />
-    </div>
-  );
+  return <OverviewDashboardFeature />;
 }

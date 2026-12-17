@@ -1,9 +1,9 @@
 # sentilliQ
 
-**Release status:** Local investigation workflows are available. Commercial release is blocked by
-customer data access controls, active-model usage rights, continuous event processing, and staging
-verification. See the [repository audit](docs/PROJECT_AUDIT.md), [FYDP alignment](docs/PROJECT_ALIGNMENT.md),
-and [release decision](docs/PRODUCTION_READINESS.md).
+**Release status** — Local investigation workflows are available. Public launch still needs
+commercially reviewed core models, hosted weights, an HTTPS backend and a staging rehearsal.
+See the [deployment guide](docs/DEPLOYMENT_GUIDE.md) and the
+[pre-fix release audit](docs/RELEASE_REVIEW_2026-12-13.md).
 
 **sentilliQ** is an explainable multimodal AI and media-forensics platform for inspecting **English news text, standard images, memes, social-media screenshots, and short videos (up to 300 seconds and 50 MB)** for linguistic credibility risk, visual manipulation/deepfake cues, extracted text signals, and geospatial provenance.
 
@@ -156,18 +156,47 @@ bash scripts/dev-frontend.sh
 
 Vite proxies `/api` and `/media` to `VITE_BACKEND_PROXY_TARGET` (default `http://127.0.0.1:8000`).
 
+#### Running on an 8 GB laptop
+
+For local CPU inference, these settings in the repository's `.env` give the models time
+to load and keep the browser timeout above the backend deadline.
+
+```dotenv
+LOW_MEMORY_INFERENCE=true
+WARMUP_ON_STARTUP=true
+MODULE_TIMEOUT_SECONDS=120
+VERIFICATION_TIMEOUT_SECONDS=120
+TEXT_ANALYSIS_TIMEOUT_SECONDS=260
+URL_ANALYSIS_TIMEOUT_SECONDS=260
+IMAGE_ANALYSIS_TIMEOUT_SECONDS=260
+VIDEO_ANALYSIS_TIMEOUT_SECONDS=360
+```
+
+Restart the backend after editing `.env`. Wait for the log entry
+`Text model warmup completed` before the first investigation and check for model
+warnings. In development, `/api/v1/health/ready` can report `inference: unchecked`
+while models are still loading. A disconnected database prevents reports from being saved.
+
+Low-memory mode uses the primary NLI classifier in small batches, reads up to three
+publisher articles directly per enrichment pass, and returns up to six evidence passages.
+The smaller search may miss relevant evidence. Urdu translation, vision, and OCR
+load when requested, so their first use may take longer.
+
 ### Alternative: Docker Compose
 
 ```powershell
 # Development stack (PostgreSQL + backend + frontend behind nginx)
 docker compose -f docker-compose.dev.yml up --build
 
-# Production-like stack (adds a singleton feed-ingestion worker)
+# Production requires the release prerequisites in docs/DEPLOYMENT_GUIDE.md.
+# Configure PUBLIC_HOST, POSTGRES_PASSWORD and the reviewed artifact sources first.
 $env:POSTGRES_PASSWORD = "YOUR_LOCAL_PASSWORD"
 docker compose -f docker-compose.prod.yml up -d --build
 ```
 
-Images are defined in [docker/backend.Dockerfile](docker/backend.Dockerfile) (Python 3.12 + ffmpeg + Alembic migration on start) and [docker/frontend.Dockerfile](docker/frontend.Dockerfile) (Node 24 build → nginx with `/api` and `/media` reverse proxy via [docker/nginx.conf](docker/nginx.conf)).
+The [backend image](docker/backend.Dockerfile) runs Python 3.12, ffmpeg and Alembic.
+The [frontend image](docker/frontend.Dockerfile) uses Node 24 for the build, nginx for
+development and [Caddy](docker/Caddyfile) for production HTTPS and same-origin routing.
 
 ---
 
@@ -181,7 +210,7 @@ Images are defined in [docker/backend.Dockerfile](docker/backend.Dockerfile) (Py
 | `GET` | `/docs`, `/redoc`, `/openapi.json` | Interactive OpenAPI v3 documentation |
 | `GET` | `/api/v1/health` | Service status summary (`X-Request-ID` header included) |
 | `GET` | `/api/v1/health/live` | Dependency-free process liveness probe |
-| `GET` | `/api/v1/health/ready` | Database connectivity + `model_artifacts/registry.yaml` readiness check |
+| `GET` | `/api/v1/health/ready` | Database, registry and required inference checks in staging and production |
 | `GET` | `/api/v1/health/db` | PostgreSQL ping latency and status check |
 | `POST` | `/api/v1/analyze/text` | Analyze English text (`50–10,000` chars) via NLP -> Geolocation -> Fusion |
 | `POST` | `/api/v1/analyze/url` | Extract and analyze a supported HTTP(S) article |

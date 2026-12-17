@@ -1,19 +1,21 @@
-import { ArrowRight, MapPin, RotateCcw, Search } from "lucide-react";
+import {
+  ArrowRight,
+  ArrowUpRight,
+  History,
+  MapPin,
+  MapPinOff,
+  RotateCcw,
+  Search,
+  ScanLine,
+} from "lucide-react";
+import { CountryLayer, WorldMap } from "../../components/map/WorldMap";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
   BaseMapViewport,
   type MapAnalysisContext,
 } from "../../components/map/BaseMapViewport";
-import {
-  Badge,
-  Button,
-  Card,
-  ErrorAlert,
-  LoadingState,
-  RiskTierBadge,
-  StatCard,
-} from "../../components/ui";
+import { ErrorAlert, LoadingState, RiskTierBadge } from "../../components/ui";
 import { useAnalysisSession } from "../../hooks";
 import { getAnalysis, listAnalyses } from "../../services";
 import type {
@@ -35,12 +37,6 @@ import {
   resolveCountryName,
   type NormalizedApiError,
 } from "../../utils";
-
-const LEGEND_ITEMS = [
-  { label: "Text", dotClass: "bg-accent" },
-  { label: "OCR", dotClass: "bg-amber-600 dark:bg-amber-400" },
-  { label: "Photo GPS", dotClass: "bg-emerald-600 dark:bg-emerald-400" },
-] as const;
 
 export function GeographicalDashboardFeature() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -65,7 +61,10 @@ export function GeographicalDashboardFeature() {
   const [selectedLocationIdx, setSelectedLocationIdx] = useState<number | null>(
     null,
   );
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(Boolean(requestedId && !activeReport));
+  const [listing, setListing] = useState(true);
+  const [listError, setListError] = useState<NormalizedApiError | null>(null);
+  const [attempt, retry] = useState(0);
   const [error, setError] = useState<NormalizedApiError | null>(null);
   const mapSectionRef = useRef<HTMLDivElement | null>(null);
 
@@ -79,6 +78,8 @@ export function GeographicalDashboardFeature() {
 
   useEffect(() => {
     const controller = new AbortController();
+    setListError(null);
+    setListing(true);
     void (async () => {
       try {
         const res = await listAnalyses(
@@ -98,16 +99,20 @@ export function GeographicalDashboardFeature() {
         }
       } catch (err: unknown) {
         if (!isRequestCanceled(err) && !controller.signal.aborted) {
-          setError(normalizeApiError(err));
+          setListError(normalizeApiError(err));
         }
+      } finally {
+        if (!controller.signal.aborted) setListing(false);
       }
     })();
 
     return () => controller.abort();
-  }, [latestResponse, requestedId, setSearchParams]);
+  }, [latestResponse, requestedId, setSearchParams, attempt]);
 
   useEffect(() => {
     setSelectedLocationIdx(null);
+    setError(null);
+    setLoading(false);
     if (!requestedId) {
       setActiveReport(latestResponse);
       return;
@@ -120,8 +125,8 @@ export function GeographicalDashboardFeature() {
     }
 
     const controller = new AbortController();
+    setActiveReport(null);
     setLoading(true);
-    setError(null);
 
     void (async () => {
       try {
@@ -139,7 +144,7 @@ export function GeographicalDashboardFeature() {
     })();
 
     return () => controller.abort();
-  }, [getCachedAnalysis, latestResponse, requestedId]);
+  }, [getCachedAnalysis, latestResponse, requestedId, attempt]);
 
   const geo = activeReport?.results.geolocation ?? null;
 
@@ -207,6 +212,7 @@ export function GeographicalDashboardFeature() {
   const unresolvedMentions = useMemo(
     () =>
       (geo?.unresolved_mentions ?? []).filter((u) => {
+        if (countryFilter !== "all") return false;
         if (provenanceFilter !== "all" && u.provenance !== provenanceFilter) {
           return false;
         }
@@ -219,6 +225,7 @@ export function GeographicalDashboardFeature() {
         return true;
       }),
     [
+      countryFilter,
       entityTypeFilter,
       geo?.unresolved_mentions,
       normalizedQuery,
@@ -242,6 +249,14 @@ export function GeographicalDashboardFeature() {
 
   const selectableIds = Array.from(
     new Map<string, string>([
+      ...(activeReport
+        ? [
+            [
+              activeReport.analysis_id,
+              `${activeReport.input_type} · ${activeReport.analysis_id.slice(0, 8)}`,
+            ] as [string, string],
+          ]
+        : []),
       ...recentResponses.map((r): [string, string] => [
         r.analysis_id,
         `${r.input_type} · ${r.analysis_id.slice(0, 8)}`,
@@ -280,378 +295,354 @@ export function GeographicalDashboardFeature() {
     isValidCoordinatePair(loc.latitude, loc.longitude),
   ).length;
   const isFilteredOut =
-    totalRawCoordinates > 0 && resolvedLocations.length === 0;
+    hasActiveFilters &&
+    resolvedLocations.length === 0 &&
+    (totalRawCoordinates > 0 || unresolvedMentions.length === 0);
+  const missing = error?.code === "ANALYSIS_NOT_FOUND" || error?.status === 404;
+  const failure = error ?? (!activeReport ? listError : null);
+  const busy = loading || (listing && !requestedId && !activeReport);
+  const canFilter =
+    totalRawCoordinates > 0 || Boolean(geo?.unresolved_mentions?.length);
+  const emptyTitle = missing
+    ? "Report unavailable"
+    : failure
+      ? "Couldn’t load locations"
+      : isFilteredOut
+        ? "No coordinates match active filters"
+        : "No coordinates to display";
+  const emptyText = missing
+    ? "We couldn’t find this analysis in the current workspace."
+    : failure
+      ? failure.message
+      : isFilteredOut
+        ? "Try another search or clear your filters."
+        : activeReport
+          ? "No coordinates found for this analysis."
+          : "Analyze content with place names or photo GPS to see pins here.";
 
+  const clear = (
+    <button type="button" className="gm-link" onClick={resetFilters}>
+      <RotateCcw size={16} />
+      Reset filters
+    </button>
+  );
   return (
-    <div className="space-y-6">
-      {/* Filters */}
-      <div className="flex flex-wrap items-center gap-2">
-        <select
-          aria-label="Select analysis for geographical view"
-          value={activeReport?.analysis_id ?? requestedId}
-          onChange={(e) => {
-            resetFilters();
-            if (e.target.value) {
-              setSearchParams({ analysisId: e.target.value });
-            } else {
-              setSearchParams({});
-            }
-          }}
-          className="h-9 min-w-[210px] rounded-md border border-border-subtle bg-surface px-3 text-sm text-ink focus:border-accent focus:outline-none"
-        >
-          {selectableIds.length === 0 && (
-            <option value="">No analyses available</option>
-          )}
-          {selectableIds.map(([id, label]) => (
-            <option key={id} value={id}>
-              {label}
-            </option>
-          ))}
-        </select>
-
-        <select
-          aria-label="Filter locations by source"
-          value={provenanceFilter}
-          onChange={(e) => {
-            setSelectedLocationIdx(null);
-            setProvenanceFilter(e.target.value as LocationProvenance | "all");
-          }}
-          className="h-9 rounded-md border border-border-subtle bg-surface px-2.5 text-sm text-ink focus:border-accent focus:outline-none"
-        >
-          <option value="all">All sources</option>
-          <option value="user_text">Text</option>
-          <option value="ocr_text">OCR</option>
-          <option value="exif_gps">Photo GPS</option>
-        </select>
-
-        <select
-          aria-label="Filter locations by country"
-          value={countryFilter}
-          onChange={(e) => {
-            setSelectedLocationIdx(null);
-            setCountryFilter(e.target.value);
-          }}
-          className="h-9 rounded-md border border-border-subtle bg-surface px-2.5 text-sm text-ink focus:border-accent focus:outline-none"
-        >
-          <option value="all">All countries</option>
-          {countryOptions.map(([code, name]) => (
-            <option key={code} value={code}>
-              {name} ({code})
-            </option>
-          ))}
-        </select>
-
-        <select
-          aria-label="Filter locations by entity type"
-          value={entityTypeFilter}
-          onChange={(e) => {
-            setSelectedLocationIdx(null);
-            setEntityTypeFilter(e.target.value as LocationEntityType | "all");
-          }}
-          className="h-9 rounded-md border border-border-subtle bg-surface px-2.5 text-sm text-ink focus:border-accent focus:outline-none"
-        >
-          <option value="all">All entity types</option>
-          <option value="GPE">GPE (City / Country)</option>
-          <option value="LOC">LOC (Region / Feature)</option>
-          <option value="FAC">FAC (Facility)</option>
-          <option value="EXIF_GPS">EXIF GPS</option>
-        </select>
-
-        <label className="relative min-w-[190px] flex-1">
-          <span className="sr-only">Search locations</span>
-          <Search
-            className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted"
-            aria-hidden="true"
-          />
-          <input
-            type="search"
-            aria-label="Search locations"
-            value={locationSearch}
-            onChange={(e) => {
-              setSelectedLocationIdx(null);
-              setLocationSearch(e.target.value);
-            }}
-            placeholder="Filter by city, country, or mention..."
-            className="h-9 w-full rounded-md border border-border-subtle bg-surface pl-8 pr-3 text-sm text-ink placeholder:text-ink-muted focus:border-accent focus:outline-none"
-          />
-        </label>
-
-        {hasActiveFilters && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={resetFilters}
-            leftIcon={<RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />}
-          >
-            Reset filters
-          </Button>
-        )}
-      </div>
-
-      {error && (
-        <ErrorAlert title="Couldn't load location data" error={error} />
-      )}
-
-      {loading && <LoadingState title="Loading locations" />}
-
-      {activeReport && (
-        <Card padding="sm">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs font-semibold text-ink">
-                  Selected analysis
-                </span>
-                <Badge variant="outline" className="capitalize">
-                  {activeReport.input_type}
-                </Badge>
-                <Badge variant="outline" className="capitalize">
-                  {activeReport.status}
-                </Badge>
-                <RiskTierBadge
-                  tier={activeReport.final_result?.risk_tier ?? null}
-                />
-                {geo && (
-                  <Badge variant="info">
-                    Geolocation: {formatModuleStatus(geo.status)}
-                  </Badge>
-                )}
-              </div>
-              <p className="text-xs text-ink-secondary">
-                Assessment:{" "}
-                <span className="font-medium text-ink">
-                  {deriveHistoryAssessmentLabel(
-                    activeReport.final_result?.risk_tier ?? null,
-                    activeReport.status,
+    <>
+      <section
+        className="gm-panel"
+        aria-label="Location explorer"
+        aria-busy={busy}
+      >
+        {(selectableIds.length > 0 || activeReport) && (
+          <div className="gm-picker">
+            <label>
+              Selected analysis
+              <select
+                aria-label="Select analysis for geographical view"
+                value={requestedId || activeReport?.analysis_id || ""}
+                onChange={(e) => {
+                  resetFilters();
+                  setSearchParams({ analysisId: e.target.value });
+                }}
+              >
+                {!activeReport &&
+                  !selectableIds.some(([id]) => id === requestedId) && (
+                    <option disabled value={requestedId}>
+                      {busy ? "Loading analysis…" : "Choose an analysis"}
+                    </option>
                   )}
-                </span>{" "}
-                · Credibility{" "}
-                <span className="font-mono tabular-nums font-medium text-ink">
-                  {credibilityScore !== null
-                    ? formatScorePercent(credibilityScore)
-                    : "Unavailable"}
-                </span>{" "}
-                ·{" "}
-                <time dateTime={activeReport.created_at}>
-                  {formatTimestamp(activeReport.created_at)}
-                </time>
-              </p>
-              {activeReport.final_result?.summary && (
-                <p className="text-xs text-ink-muted">
-                  {activeReport.final_result.summary}
-                </p>
+                {selectableIds.map(([id, label]) => (
+                  <option key={id} value={id}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {activeReport && (
+              <Link
+                className="gm-link"
+                to={`/results/${encodeURIComponent(activeReport.analysis_id)}`}
+              >
+                Open full report <ArrowUpRight size={17} />
+              </Link>
+            )}
+          </div>
+        )}
+        {listError && activeReport && (
+          <ErrorAlert
+            title="Couldn’t load other analyses"
+            error={listError}
+            onRetry={() => retry((n) => n + 1)}
+          />
+        )}
+        {canFilter && (
+          <div className="gm-filters">
+            <label className="gm-search">
+              <span className="sr-only">Search locations</span>
+              <Search size={17} aria-hidden="true" />
+              <input
+                type="search"
+                aria-label="Search locations"
+                value={locationSearch}
+                onChange={(e) => {
+                  setSelectedLocationIdx(null);
+                  setLocationSearch(e.target.value);
+                }}
+                placeholder="Search places or mentions"
+              />
+            </label>
+
+            <select
+              aria-label="Filter locations by source"
+              value={provenanceFilter}
+              onChange={(e) => {
+                setSelectedLocationIdx(null);
+                setProvenanceFilter(
+                  e.target.value as LocationProvenance | "all",
+                );
+              }}
+            >
+              <option value="all">All sources</option>
+              <option value="user_text">Text</option>
+              <option value="ocr_text">OCR</option>
+              <option value="exif_gps">Photo GPS</option>
+            </select>
+
+            <select
+              aria-label="Filter locations by country"
+              value={countryFilter}
+              onChange={(e) => {
+                setSelectedLocationIdx(null);
+                setCountryFilter(e.target.value);
+              }}
+            >
+              <option value="all">All countries</option>
+              {countryOptions.map(([code, name]) => (
+                <option key={code} value={code}>
+                  {name} ({code})
+                </option>
+              ))}
+            </select>
+
+            <select
+              aria-label="Filter locations by entity type"
+              value={entityTypeFilter}
+              onChange={(e) => {
+                setSelectedLocationIdx(null);
+                setEntityTypeFilter(
+                  e.target.value as LocationEntityType | "all",
+                );
+              }}
+            >
+              <option value="all">All entity types</option>
+              <option value="GPE">GPE (City / Country)</option>
+              <option value="LOC">LOC (Region / Feature)</option>
+              <option value="FAC">FAC (Facility)</option>
+              <option value="EXIF_GPS">EXIF GPS</option>
+            </select>
+            {hasActiveFilters && resolvedLocations.length > 0 && clear}
+          </div>
+        )}
+        {geo?.coordinate_conflict_detected && (
+          <ErrorAlert
+            title="Coordinate conflict detected"
+            message={
+              geo.conflict_summary ??
+              "Photo GPS coordinates conflict with place mentions in text."
+            }
+          />
+        )}
+        {busy ? (
+          <LoadingState title="Loading locations" />
+        ) : resolvedLocations.length === 0 ? (
+          <>
+            <div className="gm-notice" role={failure ? "alert" : "status"}>
+              <span className="gm-symbol">
+                <MapPinOff size={23} aria-hidden="true" />
+              </span>
+              <div>
+                <h2>{emptyTitle}</h2>
+                <p>{emptyText}</p>
+              </div>
+              {failure && !missing ? (
+                <button
+                  type="button"
+                  className="gm-outline"
+                  onClick={() => retry((n) => n + 1)}
+                >
+                  <RotateCcw size={16} />
+                  Retry
+                </button>
+              ) : hasActiveFilters ? (
+                clear
+              ) : (
+                <Link to="/history" className="gm-outline">
+                  <History size={17} />
+                  Browse history <ArrowRight size={16} />
+                </Link>
               )}
             </div>
-
-            <Link
-              to={`/results/${encodeURIComponent(activeReport.analysis_id)}`}
-              className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-accent hover:text-accent-hover hover:underline"
-            >
-              Open full report
-              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-            </Link>
-          </div>
-        </Card>
-      )}
-
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <StatCard
-          label="Resolved places"
-          value={geo ? String(resolvedLocations.length) : "0"}
-        />
-        <StatCard
-          label="Unresolved mentions"
-          value={geo ? String(unresolvedMentions.length) : "0"}
-        />
-        <StatCard
-          label="Photo GPS"
-          value={geo?.exif_gps_present ? "Present" : "None"}
-        />
-        <StatCard
-          label="Coordinate conflict"
-          value={
-            geo ? (geo.coordinate_conflict_detected ? "Detected" : "None") : "—"
-          }
-          status={geo?.coordinate_conflict_detected ? "warn" : "neutral"}
-        />
-      </div>
-
-      {geo?.coordinate_conflict_detected && (
-        <ErrorAlert
-          title="Coordinate conflict detected"
-          message={
-            geo.conflict_summary ??
-            "Photo GPS coordinates conflict with place mentions in text."
-          }
-        />
-      )}
-
-      <div ref={mapSectionRef}>
-        <BaseMapViewport
-          locations={resolvedLocations}
-          selectedIndex={selectedLocationIdx}
-          onSelectLocation={setSelectedLocationIdx}
-          onResetSelection={() => setSelectedLocationIdx(null)}
-          analysisContext={analysisContext}
-          emptyTitle={
-            isFilteredOut
-              ? "No coordinates match active filters"
-              : "No coordinates to display"
-          }
-          emptyDescription={
-            isFilteredOut
-              ? "Adjust or clear filters to see locations for this analysis."
-              : activeReport
-                ? "No coordinates found for this analysis."
-                : "Run an analysis with place mentions or photo GPS to see locations here."
-          }
-          emptyAction={
-            isFilteredOut ? (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={resetFilters}
-              >
-                Reset filters
-              </Button>
-            ) : !activeReport ? (
-              <div className="flex flex-wrap justify-center gap-2">
-                <Link
-                  to="/analyze"
-                  className="inline-flex h-8 items-center rounded-md bg-accent px-3 text-xs font-medium text-white hover:bg-accent-hover dark:text-slate-950"
-                >
-                  New analysis
-                </Link>
-              </div>
-            ) : undefined
-          }
-        />
-      </div>
-
-      <div className="flex flex-wrap items-center gap-4 text-xs text-ink-muted">
-        <span>Sources:</span>
-        {LEGEND_ITEMS.map((item) => (
-          <span key={item.label} className="inline-flex items-center gap-1.5">
-            <span
-              className={`h-2 w-2 rounded-full ${item.dotClass}`}
-              aria-hidden="true"
-            />
-            <span>{item.label}</span>
-          </span>
-        ))}
-      </div>
-
-      {geo &&
-        (resolvedLocations.length > 0 || unresolvedMentions.length > 0) && (
-          <div className="grid gap-4 lg:grid-cols-2">
-            <Card>
-              <h3 className="text-sm font-semibold text-ink">
-                Resolved locations
-              </h3>
-              {resolvedLocations.length === 0 ? (
-                <p className="mt-2 text-xs text-ink-muted">
-                  No resolved coordinates for the selected filter.
-                </p>
-              ) : (
-                <ul className="mt-3 divide-y divide-border-subtle">
-                  {resolvedLocations.map((loc, idx) => {
-                    const { cityOrPlace, countryLabel } =
-                      formatLocationHierarchy(loc);
-                    const isSelected = selectedLocationIdx === idx;
-                    return (
-                      <li
-                        key={`${loc.resolved_name}-${idx}`}
-                        className="flex flex-col gap-2 py-3 text-xs sm:flex-row sm:items-start sm:justify-between"
-                      >
-                        <div className="min-w-0 space-y-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <p className="font-medium text-ink">
-                              {cityOrPlace}
-                            </p>
-                            {countryLabel && (
-                              <Badge variant="outline">
-                                {countryLabel}
-                                {loc.country_code
-                                  ? ` (${loc.country_code})`
-                                  : ""}
-                              </Badge>
-                            )}
-                          </div>
-                          <p className="text-ink-muted">
-                            Mention: {loc.surface_form} ·{" "}
-                            {formatLocationProvenance(loc.provenance)} ·{" "}
-                            {loc.entity_type}
-                            {loc.admin_level
-                              ? ` · ${loc.admin_level}`
-                              : ""} · {loc.provider}
-                          </p>
-                          {loc.context_snippet && (
-                            <p className="text-[11px] italic text-ink-muted">
-                              &ldquo;{loc.context_snippet}&rdquo;
-                            </p>
-                          )}
-                          {loc.ambiguity_note && (
-                            <p className="text-[11px] text-amber-700 dark:text-amber-300">
-                              {loc.ambiguity_note}
-                            </p>
-                          )}
-                        </div>
-                        <div className="flex shrink-0 items-center gap-3 sm:flex-col sm:items-end sm:gap-1">
-                          <div className="text-right font-mono text-[11px] tabular-nums text-ink-muted">
-                            <p>
-                              {loc.latitude.toFixed(3)},{" "}
-                              {loc.longitude.toFixed(3)}
-                            </p>
-                            <p>{formatScorePercent(loc.confidence)}</p>
-                          </div>
-                          <Button
-                            type="button"
-                            variant={isSelected ? "primary" : "ghost"}
-                            size="sm"
-                            onClick={() => focusLocationPin(idx)}
-                            leftIcon={
-                              <MapPin className="h-3 w-3" aria-hidden="true" />
-                            }
-                          >
-                            {isSelected ? "Focused" : "Focus pin"}
-                          </Button>
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </Card>
-
-            <Card>
-              <h3 className="text-sm font-semibold text-ink">
-                Unresolved mentions
-              </h3>
-              {unresolvedMentions.length === 0 ? (
-                <p className="mt-2 text-xs text-ink-muted">
-                  No unresolved place mentions.
-                </p>
-              ) : (
-                <ul className="mt-3 divide-y divide-border-subtle">
-                  {unresolvedMentions.map((u, idx) => (
-                    <li
-                      key={`${u.surface_form}-${idx}`}
-                      className="flex items-center justify-between gap-3 py-2.5 text-xs"
-                    >
-                      <span className="font-medium text-ink">
-                        {u.surface_form} ({u.entity_type} ·{" "}
-                        {formatLocationProvenance(u.provenance)})
-                      </span>
-                      <span className="text-ink-muted">{u.reason}</span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </Card>
-          </div>
+            <WorldMap />
+          </>
+        ) : (
+          <>
+            <div ref={mapSectionRef}>
+              <BaseMapViewport
+                locations={resolvedLocations}
+                selectedIndex={selectedLocationIdx}
+                onSelectLocation={setSelectedLocationIdx}
+                onResetSelection={() => setSelectedLocationIdx(null)}
+                analysisContext={analysisContext}
+                backgroundLayer={<CountryLayer />}
+                showReportFooter={false}
+              />
+            </div>
+            <div className="gm-legend">
+              <span>
+                <i />
+                Text
+              </span>
+              <span>
+                <i />
+                OCR
+              </span>
+              <span>
+                <i />
+                Photo GPS
+              </span>
+            </div>
+          </>
         )}
-    </div>
+      </section>
+      {activeReport && (
+        <section className="gm-panel gm-report">
+          <div className="gm-section-heading">
+            <h2>Report details</h2>
+            <RiskTierBadge tier={analysisContext?.riskTier ?? null} />
+          </div>
+          <div className="gm-meta">
+            <span>
+              {activeReport.input_type} · {activeReport.status}
+            </span>
+            <time dateTime={activeReport.created_at}>
+              {formatTimestamp(activeReport.created_at)}
+            </time>
+            {geo && <span>Geolocation · {formatModuleStatus(geo.status)}</span>}
+            <span>{analysisContext?.assessmentLabel}</span>
+            <span>
+              Credibility{" "}
+              <strong>
+                {credibilityScore !== null
+                  ? formatScorePercent(credibilityScore)
+                  : "Unavailable"}
+              </strong>
+            </span>
+          </div>
+          {activeReport.final_result?.summary && (
+            <p>{activeReport.final_result.summary}</p>
+          )}
+          <dl>
+            <div>
+              <dt>Resolved places</dt>
+              <dd>{resolvedLocations.length}</dd>
+            </div>
+            <div>
+              <dt>Unresolved mentions</dt>
+              <dd>{unresolvedMentions.length}</dd>
+            </div>
+            <div>
+              <dt>Photo GPS</dt>
+              <dd>{!geo ? "—" : geo.exif_gps_present ? "Present" : "None"}</dd>
+            </div>
+            <div>
+              <dt>Coordinate conflict</dt>
+              <dd>
+                {!geo
+                  ? "—"
+                  : geo.coordinate_conflict_detected
+                    ? "Detected"
+                    : "None"}
+              </dd>
+            </div>
+          </dl>
+        </section>
+      )}
+      {resolvedLocations.length > 0 && (
+        <section className="gm-panel gm-places">
+          <h2>Resolved locations</h2>
+          <ul>
+            {resolvedLocations.map((loc, idx) => {
+              const { cityOrPlace, countryLabel } =
+                formatLocationHierarchy(loc);
+              const focused = selectedLocationIdx === idx;
+              return (
+                <li key={`${loc.resolved_name}-${idx}`}>
+                  <div>
+                    <h3>
+                      {cityOrPlace}{" "}
+                      {countryLabel && (
+                        <span>
+                          {countryLabel}
+                          {loc.country_code && ` (${loc.country_code})`}
+                        </span>
+                      )}
+                    </h3>
+                    <p>
+                      “{loc.surface_form}” ·{" "}
+                      {formatLocationProvenance(loc.provenance)} ·{" "}
+                      {loc.entity_type}
+                      {loc.admin_level && ` · ${loc.admin_level}`} ·{" "}
+                      {loc.provider}
+                    </p>
+                    {loc.context_snippet && (
+                      <blockquote>“{loc.context_snippet}”</blockquote>
+                    )}
+                    {loc.ambiguity_note && (
+                      <p className="gm-warning">{loc.ambiguity_note}</p>
+                    )}
+                  </div>
+                  <div className="gm-coordinates">
+                    <span>
+                      {loc.latitude.toFixed(3)}, {loc.longitude.toFixed(3)}
+                    </span>
+                    <span>{formatScorePercent(loc.confidence)} confidence</span>
+                    <button
+                      type="button"
+                      className="gm-link"
+                      aria-pressed={focused}
+                      onClick={() => focusLocationPin(idx)}
+                    >
+                      <MapPin size={16} />
+                      {focused ? "Focused" : "Focus pin"}
+                    </button>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
+      {unresolvedMentions.length > 0 && (
+        <section className="gm-panel gm-places">
+          <h2>Unresolved mentions</h2>
+          <ul>
+            {unresolvedMentions.map((u, idx) => (
+              <li key={`${u.surface_form}-${idx}`}>
+                <div>
+                  <h3>{u.surface_form}</h3>
+                  <p>
+                    {u.entity_type} · {formatLocationProvenance(u.provenance)}
+                  </p>
+                </div>
+                <span className="gm-reason">
+                  <ScanLine size={16} />
+                  {u.reason.replaceAll("_", " ")}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </>
   );
 }

@@ -11,6 +11,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  deployment:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate production Compose and HTTPS proxy
+        env:
+          PUBLIC_HOST: qa.example.org
+          POSTGRES_PASSWORD: ci-only
+        run: |
+          docker compose -f docker-compose.prod.yml config --quiet
+          docker run --rm -e PUBLIC_HOST -v "$PWD/docker/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile
+
   backend:
     name: Backend & AI (Ruff + Pytest)
     runs-on: ubuntu-latest
@@ -103,6 +115,9 @@ jobs:
 
       - name: Run Vite production build
         run: npm run build
+
+      - name: Verify Netlify API and media routing
+        run: node --test scripts/netlify-proxy.check.mjs
 
       - name: Run Vitest suite
         run: npm run test

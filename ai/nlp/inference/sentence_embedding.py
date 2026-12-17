@@ -57,6 +57,7 @@ class TransformersSentenceEmbedder:
         self._max_length = max(32, int(max_length))
 
         self._load_lock = Lock()
+        self._inference_lock = Lock()
         self._tokenizer: Any = None
         self._model: Any = None
         self._device: str = "cpu"
@@ -133,7 +134,9 @@ class TransformersSentenceEmbedder:
 
         assert self._tokenizer is not None and self._model is not None
         vectors: list[list[float]] = []
-        with torch.inference_mode():
+        # Publisher fetches run concurrently. Avoid simultaneous padded batches
+        # and concurrent mutation of the shared tokenizer's padding settings.
+        with self._inference_lock, torch.inference_mode():
             for start in range(0, len(texts), self._batch_size):
                 encoded = self._tokenizer(
                     list(texts[start : start + self._batch_size]),

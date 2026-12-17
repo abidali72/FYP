@@ -1,8 +1,8 @@
 import { formatBytes } from "./formatters";
 
-const MIN_TEXT_CHARS = 50;
+export const MIN_TEXT_CHARS = 50;
 export const MAX_TEXT_CHARS = 10_000;
-const MIN_NLP_ALPHA_TOKENS = 15;
+export const MIN_NLP_ALPHA_TOKENS = 15;
 export const MIN_CLAIM_CHARS = 10;
 export const MIN_CLAIM_WORDS = 3;
 export const MAX_CLAIM_CHARS = 5_000;
@@ -51,11 +51,35 @@ export function validateSourceContext(sourceContext?: string): string | null {
   return null;
 }
 
+const QUESTION_INTERROGATIVE_REGEX =
+  /^(?:(?:can|could|would)\s+you\s+(?:please\s+)?(?:confirm|tell\s+me|explain|check|verify)\s+|do\s+you\s+know\s+|please\s+(?:tell\s+me|confirm)\s+|tell\s+me\s+|is\s+it\s+(?:true|accurate|correct)\s+(?:that\s+)?)?(?:who|what|where|when|why|how|which|is|are|was|were|did|does|do|has|have|had|can|could|will|would|should)\b/i;
+
+export function isQuestionText(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length > 450 || /[\r\n]/.test(trimmed)) {
+    return false;
+  }
+  const hasQuestionMark = trimmed.endsWith("?") || trimmed.endsWith("؟");
+  if (hasQuestionMark) {
+    return true;
+  }
+  return (
+    QUESTION_INTERROGATIVE_REGEX.test(trimmed) &&
+    !/[.!]\s+\S/.test(trimmed) &&
+    countWords(trimmed) <= 28
+  );
+}
+
 export function needsClaimVerification(
   charCount: number,
   wordCount: number,
+  text?: string,
 ): boolean {
-  return charCount < MIN_TEXT_CHARS || wordCount < MIN_NLP_ALPHA_TOKENS;
+  return (
+    charCount < MIN_TEXT_CHARS ||
+    wordCount < MIN_NLP_ALPHA_TOKENS ||
+    (text ? isQuestionText(text) : false)
+  );
 }
 
 export function validateTextSubmission(
@@ -74,7 +98,11 @@ export function validateTextSubmission(
   if (trimmed.length < MIN_CLAIM_CHARS || alphaTokens < MIN_CLAIM_WORDS) {
     return `Enter at least ${MIN_CLAIM_CHARS} characters and ${MIN_CLAIM_WORDS} alphabetic words (${trimmed.length} chars, ${alphaTokens} words entered).`;
   }
-  const shortClaim = needsClaimVerification(trimmed.length, alphaTokens);
+  const shortClaim = needsClaimVerification(
+    trimmed.length,
+    alphaTokens,
+    trimmed,
+  );
   const maxLength = shortClaim ? MAX_CLAIM_CHARS : MAX_TEXT_CHARS;
   if (trimmed.length > maxLength) {
     return `Text exceeds the ${maxLength.toLocaleString()} character limit.`;

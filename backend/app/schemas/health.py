@@ -32,6 +32,7 @@ class ReadinessChecks(ContractBaseModel):
     database: Literal["connected", "unavailable"]
     database_latency_ms: float | None = Field(default=None, ge=0.0)
     model_registry: Literal["loaded", "missing"]
+    inference: Literal["ready", "unavailable", "unchecked"] = "unchecked"
 
 
 class ReadinessResponse(ContractBaseModel):

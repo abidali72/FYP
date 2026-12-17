@@ -5,7 +5,7 @@ import { ImageAnalysisFeature } from "../features/image-analysis/ImageAnalysisFe
 import { TextAnalysisFeature } from "../features/text-analysis/TextAnalysisFeature";
 import { UrlAnalysisFeature } from "../features/url-analysis/UrlAnalysisFeature";
 import { VideoAnalysisFeature } from "../features/video-analysis/VideoAnalysisFeature";
-import { cn } from "../utils";
+import typewriter from "../assets/analysis-typewriter.webp";
 
 const MODES = [
   { id: "text", label: "Text", icon: FileText, Feature: TextAnalysisFeature },
@@ -74,20 +74,21 @@ export function AnalysisWorkspacePage() {
 
   return (
     <div>
-      <div className="mx-auto mb-7 max-w-3xl pt-3 text-center sm:mb-9 sm:pt-8">
-        <h1 className="font-display text-3xl font-medium tracking-tight text-ink sm:text-4xl">
-          What would you like to analyze?
-        </h1>
-        <p className="mt-2 text-sm text-ink-secondary">
-          Check a claim, webpage, image, or video.
-        </p>
+      <div className="aw-intro">
+        <div>
+          <p className="aw-kicker">Verification workspace</p>
+          <h1>
+            Analyze <em>content.</em>
+          </h1>
+          <p className="aw-lede">
+            Check a claim, explore an article, or look for signs of altered
+            media.
+          </p>
+        </div>
+        <img src={typewriter} alt="" width="900" height="450" />
       </div>
 
-      <div
-        role="tablist"
-        aria-label="Analysis type"
-        className="mx-auto grid w-full max-w-3xl grid-cols-4 gap-1 rounded-t-2xl border border-border-subtle bg-surface p-2"
-      >
+      <div role="tablist" aria-label="Analysis type" className="aw-tabs">
         {MODES.map(({ id, label, icon: Icon }, index) => {
           const selected = id === activeMode;
           return (
@@ -102,16 +103,10 @@ export function AnalysisWorkspacePage() {
               aria-controls={"analysis-panel-" + id}
               aria-selected={selected}
               tabIndex={selected ? 0 : -1}
-              className={cn(
-                "flex min-h-11 min-w-0 items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-medium transition-colors sm:gap-2 sm:text-sm",
-                selected
-                  ? "bg-accent/10 text-accent"
-                  : "text-ink-secondary hover:bg-elevated hover:text-ink",
-              )}
               onClick={() => selectMode(id)}
               onKeyDown={(event) => handleTabKey(event, index)}
             >
-              <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <Icon size={19} strokeWidth={1.8} aria-hidden="true" />
               {label}
             </button>
           );

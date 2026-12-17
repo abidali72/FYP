@@ -332,7 +332,8 @@ Every JSON block below is validated automatically in CI against the Pydantic v2 
         "confidence": null,
         "aggregation_method": null,
         "flagged_frames": []
-      }
+      },
+      "flagged_frames": []
     },
     "ocr": {
       "schema_version": "1.0.0",

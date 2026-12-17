@@ -1,5 +1,6 @@
 """NLPService orchestrating preprocessing, NER, classification, and explainability."""
 
+import re
 import time
 from threading import Lock
 
@@ -11,6 +12,7 @@ from ai.nlp.inference.decision import (
     loaded_language_probability,
 )
 from ai.nlp.inference.explain import prepare_sentence_occlusions, sentence_occlusion_spans
+from ai.nlp.inference.urdu_translator import contains_urdu_script
 from ai.nlp.models.errors import ModelCardError, ModelIntegrityError, NLPModelUnavailableError
 from ai.nlp.models.loader import SequenceClassifierProtocol, load_from_registry
 from ai.nlp.models.ner import EntityExtractorProtocol, load_entity_extractor
@@ -81,7 +83,7 @@ class NLPService:
                     else ModelRegistry.load(self.config.registry_path)
                 )
             except RegistryError as exc:
-                warnings.append(f"registry_error:{exc}")
+                warnings.append(f"registry_error:{type(exc).__name__}")
                 registry = ModelRegistry(
                     schema_version="1.0",
                     models={},
@@ -134,7 +136,7 @@ class NLPService:
         if (
             self.config.require_commercial_classifiers
             and entry is not None
-            and (not entry.commercial_use_approved or not entry.license or not entry.weights_sha256)
+            and not entry.approved_for_release
         ):
             warnings.append(f"commercial_use_unverified:{role}")
             return None, "missing"
@@ -147,7 +149,7 @@ class NLPService:
             OSError,
             RuntimeError,
         ) as exc:
-            warnings.append(f"model_load_error:{role}:{exc}")
+            warnings.append(f"model_load_error:{role}:{type(exc).__name__}")
             return None, "error"
         if loaded is None:
             return None, "missing"
@@ -191,6 +193,24 @@ class NLPService:
         else:
             warnings.append("ner_model_unavailable")
 
+        latin_token_count = len(re.findall(r"[A-Za-z]+", prepared.text))
+        if contains_urdu_script(prepared.text) and latin_token_count < self.config.min_alpha_tokens:
+            elapsed_ms = int((time.perf_counter() - started) * 1000)
+            warnings.append("untranslated_urdu_input")
+            return NLPResult(
+                status=ModuleStatus.INSUFFICIENT_INPUT,
+                status_reason=(
+                    "Urdu/Arabic-script input requires English translation before English "
+                    "linguistic credibility scoring; rely on external evidence verification."
+                ),
+                alphabetic_token_count=prepared.alphabetic_token_count,
+                verdict="insufficient_information",
+                sub_models=sub_models,
+                warnings=warnings,
+                entities=entities,
+                processing_ms=elapsed_ms,
+            )
+
         if prepared.alphabetic_token_count < self.config.min_alpha_tokens:
             elapsed_ms = int((time.perf_counter() - started) * 1000)
             return NLPResult(
@@ -212,8 +232,9 @@ class NLPService:
             return NLPResult(
                 status=ModuleStatus.UNAVAILABLE_MODEL,
                 status_reason=(
-                    f"No credibility model registered for role '{self.config.credibility_role}' "
-                    f"in '{self.config.registry_path.as_posix()}'."
+                    "The credibility classifier is disabled pending commercial approval."
+                    if f"commercial_use_unverified:{self.config.credibility_role}" in warnings
+                    else f"Classifier {self.config.credibility_role} is unavailable."
                 ),
                 alphabetic_token_count=prepared.alphabetic_token_count,
                 verdict=None,

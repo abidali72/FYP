@@ -1,10 +1,12 @@
 """Repository, lazy AI singleton, and orchestrator dependency providers."""
 
+from pathlib import Path
 from threading import Lock
 from typing import Annotated
 
-from fastapi import Depends
+from fastapi import Depends, Request
 
+from ai.base.registry import ModelRegistry
 from app.core.config import Settings
 from app.core.logging import get_logger
 from app.dependencies.settings import SettingsDep
@@ -26,16 +28,22 @@ from shared.interfaces import (
 )
 
 _service_lock = Lock()
-_cached_nlp: tuple[tuple[str, bool], NLPServiceProtocol] | None = None
-_cached_vision: tuple[str, VisionServiceProtocol] | None = None
-_cached_ocr: tuple[str, OCRServiceProtocol] | None = None
+_cached_nlp: tuple[tuple[str, bool, int | None], NLPServiceProtocol] | None = None
+_cached_vision: tuple[tuple[str, int | None, bool], VisionServiceProtocol] | None = None
+_cached_ocr: tuple[tuple[str, int | None], OCRServiceProtocol] | None = None
 _cached_geo: tuple[tuple[str, str, str, float, bool], GeolocationServiceProtocol] | None = None
 _cached_fusion: FusionServiceProtocol | None = None
 _cached_sampler: VideoFrameSamplerProtocol | None = None
-_cached_nli_stance: tuple[tuple[str, int | None], object] | None = None
-_cached_reranker: tuple[tuple[str, int | None], object | None] | None = None
-_cached_sentence_embedder: tuple[tuple[str, int | None, str], object | None] | None = None
+_cached_nli_stance: tuple[tuple[str, int | None, bool, bool], object] | None = None
+_cached_reranker: tuple[tuple[str, int | None, bool], object | None] | None = None
+_cached_sentence_embedder: tuple[tuple[str, int | None, str, bool], object | None] | None = None
+_cached_urdu_translator: tuple[tuple[str, int | None, str, bool], object | None] | None = None
 _cached_verification: tuple[tuple[object, ...], EvidenceVerificationService] | None = None
+
+
+def _runtime_registry(path: Path, settings: Settings) -> ModelRegistry:
+    registry = ModelRegistry.load(path)
+    return registry.approved_only() if settings.release_mode else registry
 
 
 def get_health_repository(settings: SettingsDep) -> HealthRepositoryProtocol:
@@ -47,11 +55,16 @@ HealthRepositoryDep = Annotated[HealthRepositoryProtocol, Depends(get_health_rep
 
 
 def get_health_service(
+    request: Request,
     settings: SettingsDep,
     health_repository: HealthRepositoryDep,
 ) -> HealthService:
     """Construct a HealthService instance for health/readiness routes."""
-    return HealthService(settings=settings, health_repository=health_repository)
+    return HealthService(
+        settings=settings,
+        health_repository=health_repository,
+        snapshot=getattr(request.app.state, "inference_snapshot", None),
+    )
 
 
 HealthServiceDep = Annotated[HealthService, Depends(get_health_service)]
@@ -61,8 +74,9 @@ def get_nlp_service(settings: SettingsDep) -> NLPServiceProtocol:
     """Lazily initialize and cache the real NLPService without boot-time ML imports."""
     global _cached_nlp
     reg_path = settings.resolve_repo_path(settings.model_registry_path)
+    mtime_ns = reg_path.stat().st_mtime_ns if reg_path.exists() else None
     commercial = settings.app_env in {"production", "staging"}
-    key = (str(reg_path), commercial)
+    key = (str(reg_path), commercial, mtime_ns)
     with _service_lock:
         if _cached_nlp is not None and _cached_nlp[0] == key:
             return _cached_nlp[1]
@@ -80,14 +94,18 @@ def get_vision_service(settings: SettingsDep) -> VisionServiceProtocol:
     """Lazily initialize and cache the real VisionService without boot-time ML imports."""
     global _cached_vision
     reg_path = settings.resolve_repo_path(settings.model_registry_path)
-    key = str(reg_path)
+    mtime_ns = reg_path.stat().st_mtime_ns if reg_path.exists() else None
+    key = (str(reg_path), mtime_ns, settings.release_mode)
     with _service_lock:
         if _cached_vision is not None and _cached_vision[0] == key:
             return _cached_vision[1]
         from ai.vision.config import VisionConfig
         from ai.vision.inference.service import VisionService
 
-        instance = VisionService(VisionConfig(registry_path=reg_path))
+        instance = VisionService(
+            VisionConfig(registry_path=reg_path),
+            registry=_runtime_registry(reg_path, settings) if settings.release_mode else None,
+        )
         _cached_vision = (key, instance)
         return instance
 
@@ -96,7 +114,8 @@ def get_ocr_service(settings: SettingsDep) -> OCRServiceProtocol:
     """Lazily initialize and cache the real OCRService without boot-time ML imports."""
     global _cached_ocr
     reg_path = settings.resolve_repo_path(settings.model_registry_path)
-    key = str(reg_path)
+    mtime_ns = reg_path.stat().st_mtime_ns if reg_path.exists() else None
+    key = (str(reg_path), mtime_ns)
     with _service_lock:
         if _cached_ocr is not None and _cached_ocr[0] == key:
             return _cached_ocr[1]
@@ -184,21 +203,20 @@ def get_nli_stance_classifier(settings: SettingsDep) -> object | None:
         return None
     reg_path = settings.resolve_repo_path(settings.model_registry_path)
     mtime_ns = reg_path.stat().st_mtime_ns if reg_path.exists() else None
-    key = (str(reg_path), mtime_ns)
+    key = (str(reg_path), mtime_ns, settings.release_mode, settings.low_memory_inference)
     with _service_lock:
         if _cached_nli_stance is not None and _cached_nli_stance[0] == key:
             return _cached_nli_stance[1]
-        from ai.base.registry import ModelRegistry
         from ai.nlp.inference.nli_stance import (
             CascadedNLIStanceClassifier,
             TransformersNLIStanceClassifier,
         )
 
-        registry = ModelRegistry.load(reg_path)
+        registry = _runtime_registry(reg_path, settings)
         entry = registry.get("verification_nli")
         fast_entry = registry.get("verification_nli_fast")
         instance: object | None = None
-        if entry is not None and fast_entry is not None:
+        if entry is not None and fast_entry is not None and not settings.low_memory_inference:
             strong = TransformersNLIStanceClassifier(
                 model_dir=registry.resolve_path(entry),
                 expected_sha256=entry.weights_sha256,
@@ -225,6 +243,7 @@ def get_nli_stance_classifier(settings: SettingsDep) -> object | None:
             instance = TransformersNLIStanceClassifier(
                 model_dir=registry.resolve_path(entry),
                 expected_sha256=entry.weights_sha256,
+                batch_size=2 if settings.low_memory_inference else 8,
             )
         _cached_nli_stance = (key, instance)
         return instance
@@ -237,14 +256,13 @@ def get_cross_encoder_reranker(settings: SettingsDep) -> object | None:
         return None
     reg_path = settings.resolve_repo_path(settings.model_registry_path)
     mtime_ns = reg_path.stat().st_mtime_ns if reg_path.exists() else None
-    key = (str(reg_path), mtime_ns)
+    key = (str(reg_path), mtime_ns, settings.release_mode)
     with _service_lock:
         if _cached_reranker is not None and _cached_reranker[0] == key:
             return _cached_reranker[1]
-        from ai.base.registry import ModelRegistry
         from ai.nlp.inference.cross_encoder import TransformersCrossEncoderReranker
 
-        registry = ModelRegistry.load(reg_path)
+        registry = _runtime_registry(reg_path, settings)
         entry = registry.get("verification_reranker")
         instance: object | None = None
         if entry is not None:
@@ -268,26 +286,53 @@ def get_sentence_embedder(settings: SettingsDep) -> object | None:
     model_id = (
         settings.sentence_embedding_model_id or ""
     ).strip() or "sentence-transformers/all-MiniLM-L6-v2"
-    key = (str(reg_path), mtime_ns, model_id)
+    key = (str(reg_path), mtime_ns, model_id, settings.release_mode)
     with _service_lock:
         if _cached_sentence_embedder is not None and _cached_sentence_embedder[0] == key:
             return _cached_sentence_embedder[1]
-        from ai.base.registry import ModelRegistry
         from ai.nlp.inference.sentence_embedding import TransformersSentenceEmbedder
 
-        registry = ModelRegistry.load(reg_path)
+        registry = _runtime_registry(reg_path, settings)
         entry = registry.get("verification_embedder")
+        instance: object | None = None
         if entry is not None:
             candidate = TransformersSentenceEmbedder(
                 model_dir=registry.resolve_path(entry),
                 model_id=entry.base_model or model_id,
                 expected_sha256=entry.weights_sha256,
             )
-        else:
-            candidate = TransformersSentenceEmbedder(model_id=model_id)
-
-        instance: object | None = candidate if candidate.is_available() else None
+            if candidate.is_available():
+                instance = candidate
         _cached_sentence_embedder = (key, instance)
+        return instance
+
+
+def get_urdu_translator(settings: SettingsDep) -> object | None:
+    """Lazily initialize and cache the local Urdu-to-English translator when weights exist."""
+    global _cached_urdu_translator
+    if not settings.enable_urdu_translation:
+        return None
+    reg_path = settings.resolve_repo_path(settings.model_registry_path)
+    mtime_ns = reg_path.stat().st_mtime_ns if reg_path.exists() else None
+    model_id = (settings.urdu_translation_model_id or "").strip() or "Helsinki-NLP/opus-mt-ur-en"
+    key = (str(reg_path), mtime_ns, model_id, settings.release_mode)
+    with _service_lock:
+        if _cached_urdu_translator is not None and _cached_urdu_translator[0] == key:
+            return _cached_urdu_translator[1]
+        from ai.nlp.inference.urdu_translator import TransformersUrduTranslator
+
+        registry = _runtime_registry(reg_path, settings)
+        entry = registry.get("urdu_translator")
+        instance: object | None = None
+        if entry is not None:
+            candidate = TransformersUrduTranslator(
+                model_dir=registry.resolve_path(entry),
+                model_id=entry.base_model or model_id,
+                expected_sha256=entry.weights_sha256,
+            )
+            if candidate.is_available():
+                instance = candidate
+        _cached_urdu_translator = (key, instance)
         return instance
 
 
@@ -311,12 +356,18 @@ def get_verification_service(settings: SettingsDep) -> EvidenceVerificationServi
     )
     wiki_enabled = bool(settings.verification_allow_live and settings.enable_wikipedia_rag)
     open_news_enabled = bool(settings.verification_allow_live and settings.enable_open_news_rag)
-    nli_classifier = get_nli_stance_classifier(settings)
-    cross_encoder_reranker = get_cross_encoder_reranker(settings)
+    nli_classifier = (
+        get_nli_stance_classifier(settings) if settings.verification_allow_live else None
+    )
+    cross_encoder_reranker = (
+        get_cross_encoder_reranker(settings) if settings.verification_allow_live else None
+    )
     sentence_embedder = get_sentence_embedder(settings)
+    urdu_translator = get_urdu_translator(settings)
     reg_path = settings.resolve_repo_path(settings.model_registry_path)
     cache_key: tuple[object, ...] = (
         float(settings.verification_timeout_seconds),
+        settings.low_memory_inference,
         bool(settings.enable_google_fact_check),
         fc_key,
         bool(settings.enable_claimbuster),
@@ -329,10 +380,12 @@ def get_verification_service(settings: SettingsDep) -> EvidenceVerificationServi
         bool(settings.enable_nli_stance_verification),
         bool(settings.enable_cross_encoder_reranking),
         bool(settings.enable_bert_sentence_embeddings),
+        bool(settings.enable_urdu_translation),
         str(reg_path),
         id(nli_classifier),
         id(cross_encoder_reranker),
         id(sentence_embedder),
+        id(urdu_translator),
         int(settings.verification_cache_ttl_seconds),
         int(settings.verification_cache_max_entries),
     )
@@ -351,15 +404,19 @@ def get_verification_service(settings: SettingsDep) -> EvidenceVerificationServi
             enable_open_news_rag=open_news_enabled,
             enable_adaptive_news=open_news_enabled,
             enable_decisive_verdicts=settings.decisive_verification_allowed,
+            low_memory_inference=settings.low_memory_inference,
             cache_ttl_seconds=settings.verification_cache_ttl_seconds,
             cache_max_entries=settings.verification_cache_max_entries,
             nli_classifier=nli_classifier,  # type: ignore[arg-type]
             sentence_embedder=sentence_embedder,  # type: ignore[arg-type]
             cross_encoder_reranker=cross_encoder_reranker,  # type: ignore[arg-type]
+            urdu_translator=urdu_translator,  # type: ignore[arg-type]
             publisher_scraper=(
                 PublisherNewsScraper(
                     timeout_seconds=settings.verification_timeout_seconds,
+                    low_memory_inference=settings.low_memory_inference,
                     sentence_embedder=sentence_embedder,
+                    urdu_translator=urdu_translator,
                 )
                 if open_news_enabled
                 else None
@@ -407,6 +464,8 @@ def get_analysis_orchestrator(
         video_sampler=video_sampler,
         url_fetcher=url_fetcher,
         verification_service=verification_service,
+        sentence_embedder=get_sentence_embedder(settings),
+        urdu_translator=get_urdu_translator(settings),  # type: ignore[arg-type]
     )
 
 
@@ -427,8 +486,8 @@ def warm_up_services(settings: Settings) -> None:
         if hasattr(nlp, "analyze"):
             nlp.analyze(
                 user_text=(
-                    "Warmup check statement confirming regional infrastructure "
-                    "operations continue normally in Geneva today."
+                    "The local council published an annual report after officials completed "
+                    "the scheduled review of the community park project earlier this week."
                 ),
                 ocr_text=None,
             )
@@ -473,6 +532,27 @@ def warm_up_services(settings: Settings) -> None:
     except Exception as exc:
         log.warning(
             "Verification BERT embedder warmup skipped/failed.",
+            extra={"error_type": type(exc).__name__},
+        )
+
+    if settings.low_memory_inference:
+        # Translation, vision and OCR remain available on demand.
+        log.info("Text model warmup completed", extra={"steps": dict(steps)})
+        return
+
+    try:
+        translator = get_urdu_translator(settings)
+        if (
+            translator is not None
+            and hasattr(translator, "is_available")
+            and translator.is_available()
+            and hasattr(translator, "translate_texts")
+        ):
+            translator.translate_texts(["پاکستان میں موسم خوشگوار ہے۔"])
+            steps.append(("urdu_translator", "warmed"))
+    except Exception as exc:
+        log.warning(
+            "Urdu translator warmup skipped/failed.",
             extra={"error_type": type(exc).__name__},
         )
 

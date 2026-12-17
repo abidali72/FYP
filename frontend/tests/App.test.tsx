@@ -98,10 +98,59 @@ describe("Application shell, navigation, and routing", () => {
     vi.restoreAllMocks();
   });
 
+  it("opens the public landing page without fetching workspace data", async () => {
+    render(
+      <AppProviders>
+        <MemoryRouter initialEntries={["/"]}>
+          <AppRoutes />
+        </MemoryRouter>
+      </AppProviders>,
+    );
+    expect(
+      screen.getByRole("heading", { name: /See beyond the headline/i }),
+    ).toBeInTheDocument();
+    expect(analysisService.listAnalyses).not.toHaveBeenCalled();
+    const tools = screen.getByRole("button", { name: "Tools" });
+    fireEvent.click(tools);
+    expect(tools).toHaveAttribute("aria-expanded", "true");
+    for (const mode of ["text", "url", "image", "video"]) {
+      expect(
+        document.querySelector(
+          '#tool-links a[href="/analyze?mode=' + mode + '"]',
+        ),
+      ).toBeTruthy();
+    }
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(tools).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(screen.getByRole("link", { name: /Open workspace/i }));
+    expect(await screen.findByText("Total analyses")).toBeInTheDocument();
+  });
+
+  it("starts a new page at the top and keeps the scroll position when changing analysis tabs", async () => {
+    const scroll = vi
+      .spyOn(window, "scrollTo")
+      .mockImplementation(() => undefined);
+    render(
+      <AppProviders>
+        <MemoryRouter initialEntries={["/workspace"]}>
+          <AppRoutes />
+        </MemoryRouter>
+      </AppProviders>,
+    );
+    const nav = screen.getByRole("navigation", { name: "Primary navigation" });
+    fireEvent.click(within(nav).getByRole("link", { name: "Analysis" }));
+    const urlTab = await screen.findByRole("tab", { name: "URL" });
+    expect(scroll).toHaveBeenCalledWith(0, 0);
+    scroll.mockClear();
+    fireEvent.click(urlTab);
+    expect(urlTab).toHaveAttribute("aria-selected", "true");
+    expect(scroll).not.toHaveBeenCalled();
+  });
+
   it("renders all navigation links and real Overview Dashboard counts", async () => {
     render(
       <AppProviders>
-        <MemoryRouter>
+        <MemoryRouter initialEntries={["/workspace"]}>
           <AppRoutes />
         </MemoryRouter>
       </AppProviders>,
@@ -113,13 +162,17 @@ describe("Application shell, navigation, and routing", () => {
     for (const name of [
       /^Overview$/i,
       /^Analysis$/i,
-      /^Results$/i,
-      /^Geography$/i,
+      /^Intelligence$/i,
       /^History$/i,
-      /^About$/i,
     ]) {
       expect(within(nav).getByRole("link", { name })).toBeInTheDocument();
     }
+    const more = within(nav).getByRole("button", { name: /More/i });
+    fireEvent.click(more);
+    for (const name of [/^Results$/i, /^Geography$/i, /^About$/i]) {
+      expect(within(nav).getByRole("link", { name })).toBeInTheDocument();
+    }
+    fireEvent.click(more);
 
     expect(
       screen.queryByRole("note", { name: "Disclaimer" }),
@@ -157,7 +210,7 @@ describe("Application shell, navigation, and routing", () => {
 
     render(
       <AppProviders>
-        <MemoryRouter initialEntries={["/"]}>
+        <MemoryRouter initialEntries={["/workspace"]}>
           <AppRoutes />
         </MemoryRouter>
       </AppProviders>,
@@ -173,24 +226,59 @@ describe("Application shell, navigation, and routing", () => {
       expect(screen.getByText(/No analyses yet/i)).toBeInTheDocument();
     });
 
+    fireEvent.click(within(nav).getByRole("button", { name: /More/i }));
     fireEvent.click(within(nav).getByRole("link", { name: /^Geography$/i }));
     expect(
-      await screen.findByRole("heading", { name: "Geographical dashboard" }),
+      await screen.findByRole("heading", { name: /Location map/i }),
     ).toBeInTheDocument();
     expect(
       await screen.findByText("No coordinates to display"),
     ).toBeInTheDocument();
 
+    fireEvent.click(within(nav).getByRole("button", { name: /More/i }));
     fireEvent.click(within(nav).getByRole("link", { name: /^About$/i }));
     expect(
-      await screen.findByRole("heading", { name: /About project/i }),
+      await screen.findByRole("heading", {
+        name: /About sentilliQ/i,
+        level: 1,
+      }),
     ).toBeInTheDocument();
   });
 
-  it("opens and closes the responsive mobile navigation drawer via Escape key", async () => {
+  it("explains module examples with keyboard tabs and links to each analysis mode", async () => {
     render(
       <AppProviders>
-        <MemoryRouter>
+        <MemoryRouter initialEntries={["/about"]}>
+          <AppRoutes />
+        </MemoryRouter>
+      </AppProviders>,
+    );
+    const first = await screen.findByRole("tab", {
+      name: "NLP",
+      selected: true,
+    });
+    expect(screen.getByRole("tabpanel")).toHaveTextContent("Lahore");
+    fireEvent.keyDown(first, { key: "ArrowLeft" });
+    const last = screen.getByRole("tab", { selected: true });
+    expect(last).toHaveFocus();
+    expect(screen.getByRole("tabpanel")).toHaveTextContent(
+      "Combining the scores",
+    );
+    fireEvent.keyDown(last, { key: "Home" });
+    expect(first).toHaveFocus();
+    fireEvent.click(screen.getByRole("tab", { name: "OCR" }));
+    expect(screen.getByRole("tabpanel")).toHaveTextContent("Text extraction");
+    for (const mode of ["text", "url", "image", "video"]) {
+      expect(
+        screen.getByRole("link", { name: new RegExp("^" + mode + " ", "i") }),
+      ).toHaveAttribute("href", "/analyze?mode=" + mode);
+    }
+  });
+
+  it("closes the workspace navigation menu on Escape and restores focus", async () => {
+    render(
+      <AppProviders>
+        <MemoryRouter initialEntries={["/workspace"]}>
           <AppRoutes />
         </MemoryRouter>
       </AppProviders>,
@@ -207,16 +295,16 @@ describe("Application shell, navigation, and routing", () => {
 
     fireEvent.click(openButton);
 
-    expect(
-      screen.getByRole("dialog", { name: /Navigation menu/i }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Results" })).toBeInTheDocument();
     expect(openButton).toHaveAttribute("aria-expanded", "true");
 
-    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.keyDown(document, { key: "Escape" });
 
     await waitFor(() => {
+      expect(openButton).toHaveAttribute("aria-expanded", "false");
+      expect(openButton).toHaveFocus();
       expect(
-        screen.queryByRole("dialog", { name: /Navigation menu/i }),
+        screen.queryByRole("link", { name: "Results" }),
       ).not.toBeInTheDocument();
     });
   });
@@ -255,7 +343,7 @@ describe("Application shell, navigation, and routing", () => {
 
     render(
       <AppProviders>
-        <MemoryRouter initialEntries={["/"]}>
+        <MemoryRouter initialEntries={["/workspace"]}>
           <AppRoutes />
         </MemoryRouter>
       </AppProviders>,
@@ -265,9 +353,19 @@ describe("Application shell, navigation, and routing", () => {
       expect(screen.getByText("No analyses yet")).toBeInTheDocument();
     });
 
-    expect(screen.getByText("No activity yet.")).toBeInTheDocument();
-    expect(screen.getByText("No scored analyses yet.")).toBeInTheDocument();
-    expect(screen.getByText("No recent activity")).toBeInTheDocument();
+    expect(screen.queryByText("Analysis activity")).not.toBeInTheDocument();
+    expect(screen.queryByText("Risk levels")).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: /Explore a sample report/i }),
+    ).toHaveAttribute("href", "/results");
+    expect(analysisService.listAnalyses).toHaveBeenCalledTimes(1);
+    for (const mode of ["text", "url", "image", "video"]) {
+      expect(
+        screen.getByRole("link", {
+          name: new RegExp("^" + mode + " analysis", "i"),
+        }),
+      ).toHaveAttribute("href", "/analyze?mode=" + mode);
+    }
     expect(screen.getAllByText("Model unavailable").length).toBeGreaterThan(0);
   });
 
@@ -371,7 +469,7 @@ describe("Application shell, navigation, and routing", () => {
 
     render(
       <AppProviders>
-        <MemoryRouter initialEntries={["/"]}>
+        <MemoryRouter initialEntries={["/workspace"]}>
           <AppRoutes />
         </MemoryRouter>
       </AppProviders>,
@@ -413,14 +511,15 @@ describe("Application shell, navigation, and routing", () => {
 
     render(
       <AppProviders>
-        <MemoryRouter initialEntries={["/"]}>
+        <MemoryRouter initialEntries={["/workspace"]}>
           <AppRoutes />
         </MemoryRouter>
       </AppProviders>,
     );
 
     await waitFor(() => {
-      expect(screen.getByText("Trained model loaded")).toBeInTheDocument();
+      expect(screen.getByText("Text credibility")).toBeInTheDocument();
+      expect(screen.getByText("Registered")).toBeInTheDocument();
     });
     expect(
       screen.getByText("Image checks (ELA, EXIF) only"),

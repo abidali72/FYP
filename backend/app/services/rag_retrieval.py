@@ -454,18 +454,44 @@ _COPULAR_LOCATIVE_TERMS: frozenset[str] = frozenset(
     }
 )
 
-_OPEN_QUESTION_RE = re.compile(r"^\s*(?:who|what|where|when|why|how|which)\b", re.IGNORECASE)
+_OPEN_QUESTION_RE = re.compile(
+    r"^\s*(?:(?:can|could|would)\s+you\s+(?:please\s+)?(?:tell\s+me|explain)\s+|"
+    r"do\s+you\s+know\s+|please\s+tell\s+me\s+|tell\s+me\s+)?"
+    r"(?:who|what|where|when|why|how|which)\b",
+    re.IGNORECASE,
+)
+
+_POLAR_WRAPPER_RE = re.compile(
+    r"^\s*(?:is\s+it\s+(?:true|accurate|correct|a\s+fact)\s+(?:that\s+)?|"
+    r"(?:can|could|would)\s+you\s+(?:please\s+)?(?:confirm|tell\s+me|check|verify)\s+(?:whether|if)\s+|"
+    r"do\s+you\s+know\s+(?:whether|if)\s+|please\s+(?:tell\s+me|confirm)\s+(?:whether|if)\s+)",
+    re.IGNORECASE,
+)
+
+_POLAR_AUX_RE = re.compile(
+    r"^\s*(is|are|was|were|did|does|do|has|have|had|can|could|will|would|should)\b\s+(.+?)\s*[?؟]*\s*$",
+    re.IGNORECASE,
+)
+
+_QUESTION_SCAFFOLD_RE = re.compile(
+    r"^\s*(?:(?:can|could|would)\s+you\s+(?:please\s+)?(?:confirm|tell\s+me|explain|check|verify)\s+|"
+    r"do\s+you\s+know\s+|please\s+(?:tell\s+me|confirm)\s+|is\s+it\s+(?:true|accurate|correct)\s+)?"
+    r"(?:that|whether|if)?\s*(?:who|what|where|when|why|how|which|is|are|was|were|did|does|do|has|have|had|can|could|will|would|should)?\b",
+    re.IGNORECASE,
+)
 
 _GENERIC_CORROBORATION_TERMS: frozenset[str] = frozenset(
     {
         "alleged",
         "allegedly",
+        "article",
         "break",
         "breaking",
         "claim",
         "confirm",
         "day",
         "event",
+        "example",
         "find",
         "found",
         "leak",
@@ -480,11 +506,14 @@ _GENERIC_CORROBORATION_TERMS: frozenset[str] = frozenset(
         "post",
         "public",
         "report",
+        "sample",
         "scientist",
         "show",
         "state",
         "story",
+        "test",
         "time",
+        "today",
         "truth",
         "update",
         "video",
@@ -511,7 +540,19 @@ _NEGATION_MARKERS: frozenset[str] = frozenset(
 _ANTONYM_PAIRS: tuple[tuple[frozenset[str], frozenset[str]], ...] = (
     (
         frozenset({"collapsed", "collapse", "destroyed", "closed", "closure", "shut"}),
-        frozenset({"open", "opened", "normally", "normal", "intact", "operating", "operates"}),
+        frozenset(
+            {
+                "open",
+                "opened",
+                "reopen",
+                "reopened",
+                "normally",
+                "normal",
+                "intact",
+                "operating",
+                "operates",
+            }
+        ),
     ),
     (
         frozenset({"banned", "ban", "prohibited", "outlawed", "halted", "suspended"}),
@@ -522,8 +563,24 @@ _ANTONYM_PAIRS: tuple[tuple[frozenset[str], frozenset[str]], ...] = (
         frozenset({"alive", "survived", "survives", "recovered"}),
     ),
     (
-        frozenset({"increased", "rose", "surged", "spiked"}),
-        frozenset({"decreased", "fell", "dropped", "declined"}),
+        frozenset({"increased", "raised", "rose", "surged", "spiked", "hike", "hiked"}),
+        frozenset({"decreased", "fell", "dropped", "declined", "unchanged", "flat", "cut"}),
+    ),
+    (
+        frozenset({"ceased", "stopped", "halted", "ended", "discontinued"}),
+        frozenset({"continued", "continuing", "resumed", "persisted"}),
+    ),
+    (
+        frozenset({"smaller", "smallest"}),
+        frozenset({"larger", "largest"}),
+    ),
+    (
+        frozenset({"flat"}),
+        frozenset({"spheroid", "spherical", "round"}),
+    ),
+    (
+        frozenset({"underwater", "submerged", "sunken"}),
+        frozenset({"hilltop", "inland"}),
     ),
 )
 
@@ -691,10 +748,28 @@ _ALLEGATION_ONLY_PATTERNS = re.compile(
     r"\b(?:without\s+evidence|unsubstantiated|unconfirmed|unnamed\s+(?:sources?|commentators?|officials?)|"
     r"blogger\s+wrote|critics\s+(?:were\s+)?demand(?:ing|ed)|speculated\s+online|"
     r"(?:viral|social\s+media)\s+post\s+claim(?:ed|s)?|"
-    r"(?:opposition|spokesperson|critic|witness|defense\s+counsel)\s+alleged|"
+    r"(?:opposition|spokesperson|critic|witness)\s+alleged|"
+    r"defense\s+counsel\s+(?:alleged|stated|claimed|said|argued|insisted)|"
     r"alleged\s+(?:without|that|at\s+(?:a|the)\s+(?:press|media|briefing|rally)))\b",
     re.IGNORECASE,
 )
+
+_SINCE_CESSATION_RE = re.compile(
+    r"\b(?:ceased|stopped|ended|halted|discontinued|banned|outlawed|shut\s+down|"
+    r"never\s+(?:happened|occurred|burned|operated)|no\s+longer)\b.*\bsince\s+((?:19|20)\d{2})\b",
+    re.IGNORECASE,
+)
+
+
+def _is_temporal_continuity_contradiction(claim_text: str, passage_text: str) -> bool:
+    """Return True when a 'ceased/stopped since YYYY' claim meets continued action in >YYYY."""
+    match = _SINCE_CESSATION_RE.search(claim_text)
+    if match is None:
+        return False
+    since_year = int(match.group(1))
+    passage_years = {int(y) for y in re.findall(r"\b((?:19|20)\d{2})\b", passage_text)}
+    return any(year > since_year for year in passage_years)
+
 
 _ARCHIVE_FOOTAGE_RE = re.compile(
     r"\b(?:archive\s+(?:footage|video|photo|image)|file\s+(?:photo|footage|image)|"
@@ -893,8 +968,11 @@ def extract_prioritized_claims(
         return [(fallback, score_check_worthiness(fallback, entities))] if fallback else []
 
     scored: list[tuple[str, float]] = []
+    single_question = len(candidates) == 1 and is_any_question(candidates[0])
     for sent in candidates:
         base_score = score_check_worthiness(sent, entities)
+        if single_question:
+            base_score = max(base_score, 0.58)
         if external_scores:
             ext = external_scores.get(sent.lower())
             if ext is None:
@@ -928,6 +1006,8 @@ def build_search_queries(
 ) -> tuple[str, list[str]]:
     """Construct clean news and Wikipedia queries preserving entities and acronyms."""
     core_text = _strip_meta_claim_prefix(text)
+    if is_any_question(core_text):
+        core_text = _strip_question_scaffolding(core_text)
     news_terms = extract_surface_query_tokens(
         core_text, title=title, entities=entities, max_terms=6
     )
@@ -1087,7 +1167,7 @@ def is_open_question(text: str) -> bool:
     if not stripped:
         return False
     if _OPEN_QUESTION_RE.match(stripped):
-        if stripped.endswith("?"):
+        if stripped.endswith(("?", "؟")):
             return True
         tokens = set(tokenize_terms(stripped))
         if not (tokens & _ASSERTION_VERBS):
@@ -1095,16 +1175,195 @@ def is_open_question(text: str) -> bool:
     return False
 
 
+_SUBJECT_DETERMINERS: frozenset[str] = frozenset(
+    {
+        "the",
+        "a",
+        "an",
+        "this",
+        "that",
+        "these",
+        "those",
+        "my",
+        "our",
+        "their",
+        "his",
+        "her",
+        "its",
+        "all",
+        "some",
+        "many",
+        "most",
+        "no",
+        "any",
+        "such",
+    }
+)
+_SUBJECT_PRONOUNS: frozenset[str] = frozenset({"there", "it", "he", "she", "they", "we", "you"})
+_PREDICATE_BREAK_WORDS: frozenset[str] = frozenset(
+    {
+        "a",
+        "an",
+        "the",
+        "not",
+        "never",
+        "still",
+        "already",
+        "really",
+        "actually",
+        "currently",
+        "in",
+        "on",
+        "at",
+        "from",
+        "to",
+        "for",
+        "with",
+        "by",
+        "under",
+        "over",
+        "near",
+        "between",
+        "among",
+        "part",
+        "located",
+        "situated",
+        "based",
+        "headquartered",
+        "alive",
+        "dead",
+        "closed",
+        "open",
+        "banned",
+        "legal",
+        "illegal",
+        "true",
+        "false",
+        "real",
+        "fake",
+        "available",
+        "safe",
+        "effective",
+        "responsible",
+    }
+)
+_COPULAR_AUX_SET: frozenset[str] = frozenset(
+    {"is", "are", "was", "were", "has", "have", "had", "can", "could", "will", "would", "should"}
+)
+
+
+def is_polar_question(text: str) -> bool:
+    """Return True when input is a Yes/No question rather than an open WH-question."""
+    stripped = text.strip()
+    if not stripped or is_open_question(stripped):
+        return False
+    if _POLAR_WRAPPER_RE.match(stripped):
+        return True
+    return bool(stripped.endswith(("?", "؟")) and _POLAR_AUX_RE.match(stripped))
+
+
+def is_any_question(text: str) -> bool:
+    """Return True for either an open WH-question or a polar Yes/No question."""
+    return is_open_question(text) or is_polar_question(text)
+
+
+def _strip_question_scaffolding(text: str) -> str:
+    stripped = _POLAR_WRAPPER_RE.sub("", text.strip())
+    stripped = _QUESTION_SCAFFOLD_RE.sub("", stripped).strip(" ?؟")
+    return stripped or text.strip().rstrip("?؟")
+
+
+def polar_question_to_hypothesis(text: str) -> str:
+    """Rewrite a Yes/No question into an affirmative declarative hypothesis for NLI."""
+    cleaned = re.sub(r"\s+", " ", text).strip()
+    wrapped = _POLAR_WRAPPER_RE.match(cleaned)
+    if wrapped is not None:
+        inner = cleaned[wrapped.end() :].strip(" ?؟")
+        if inner and not _POLAR_AUX_RE.match(inner):
+            return (inner[0].upper() + inner[1:]).rstrip(".") + "."
+        cleaned = inner
+
+    match = _POLAR_AUX_RE.match(cleaned)
+    if match is None:
+        return cleaned.rstrip("?؟.") + "."
+
+    aux = match.group(1).lower()
+    body = match.group(2).strip(" ?؟.")
+    tokens = body.split()
+    if len(tokens) < 2:
+        return body + "."
+
+    split_idx = 1
+    seen_head_noun = False
+    for idx, tok in enumerate(tokens):
+        low = tok.lower().strip(",.;:")
+        if idx == 0 and low in _SUBJECT_PRONOUNS:
+            split_idx = 1
+            break
+        if low in _SUBJECT_DETERMINERS and idx == 0:
+            split_idx = idx + 1
+            continue
+        if seen_head_noun and (
+            low in _PREDICATE_BREAK_WORDS
+            or low in _ASSERTION_VERBS
+            or (
+                tok[:1].islower()
+                and low not in {"of", "and", "for", "the", "in"}
+                and (low.endswith(("ing", "ed", "en")) or low in STOP_WORDS)
+            )
+        ):
+            split_idx = idx
+            break
+        if low not in _SUBJECT_DETERMINERS and low not in {"of", "and", "for", "the"}:
+            seen_head_noun = True
+        split_idx = idx + 1
+        if idx >= 5 and seen_head_noun:
+            break
+
+    if split_idx <= 0 or split_idx >= len(tokens):
+        return body + "."
+
+    subject = " ".join(tokens[:split_idx])
+    predicate = " ".join(tokens[split_idx:])
+    if aux in _COPULAR_AUX_SET or aux in {"did", "does", "do"}:
+        # "Does Water boil..." -> "Water does boil..." keeps tense/grammar sound for DeBERTa NLI.
+        if predicate.lower().startswith("not "):
+            rebuilt = f"{subject} {aux} {predicate}"
+        elif aux in {"did", "do"} and predicate.split()[0].lower() in _ASSERTION_VERBS:
+            rebuilt = f"{subject} {predicate}"
+        else:
+            rebuilt = f"{subject} {aux} {predicate}"
+    else:
+        rebuilt = f"{subject} {aux} {predicate}"
+    rebuilt = rebuilt.strip().rstrip(".") + "."
+    return rebuilt[0].upper() + rebuilt[1:]
+
+
+def _effective_claim_hypothesis(claim_text: str) -> str:
+    """Use declarative hypothesis for Yes/No questions while keeping WH/claims intact."""
+    if is_polar_question(claim_text):
+        return polar_question_to_hypothesis(claim_text)
+    return claim_text
+
+
+_PREVENTIVE_CLAIM_VERBS: frozenset[str] = frozenset(
+    {"avoid", "avoided", "avoids", "avert", "averted", "averts", "prevent", "prevented", "prevents"}
+)
+
+
 def _has_targeted_negation(
     passage_text: str,
     substantive_shared: set[str],
     claim_terms: set[str],
+    *,
+    predicate_terms: set[str] | None = None,
 ) -> bool:
     """Return True only when a negation marker sits near a shared substantive claim term."""
     if not substantive_shared:
         return False
     substantive_claim_count = max(1, len(claim_terms - _GENERIC_CORROBORATION_TERMS))
-    if (len(substantive_shared) / substantive_claim_count) < 0.45:
+    shared_ratio = len(substantive_shared) / substantive_claim_count
+    if shared_ratio < 0.30:
         return False
 
     raw_words = re.findall(r"[a-z0-9]+", passage_text.lower())
@@ -1119,9 +1378,68 @@ def _has_targeted_negation(
         for pos in range(start, end):
             if pos == idx:
                 continue
-            if raw_words[pos] in substantive_shared or norm_words[pos] in substantive_shared:
+            token_hit = (
+                raw_words[pos] in substantive_shared or norm_words[pos] in substantive_shared
+            )
+            if not token_hit:
+                continue
+            if shared_ratio >= 0.45:
+                return True
+            if predicate_terms and (
+                raw_words[pos] in predicate_terms or norm_words[pos] in predicate_terms
+            ):
                 return True
     return False
+
+
+def _has_incompatible_metric_contradiction(
+    claim_text: str,
+    passage_text: str,
+    *,
+    substantive_shared: set[str],
+    coverage: float,
+) -> bool:
+    """Detect conflicting non-year metrics on tightly overlapping claim/passage subjects."""
+    if coverage < 0.35 or len(substantive_shared) < 2:
+        return False
+    c_vals = [float(n) for n in _extract_numeric_tokens(claim_text)]
+    p_vals = [float(n) for n in _extract_numeric_tokens(passage_text)]
+    if not c_vals or not p_vals:
+        return False
+    if set(c_vals) & set(p_vals):
+        return False
+    min_rel_diff = min(abs(a - b) / max(1e-6, max(abs(a), abs(b))) for a in c_vals for b in p_vals)
+    return min_rel_diff > 0.25 and not _is_approximate_quantity_match(claim_text, passage_text)
+
+
+_CALENDAR_MONTH_TERMS: frozenset[str] = frozenset(
+    {
+        "january",
+        "february",
+        "march",
+        "april",
+        "may",
+        "june",
+        "july",
+        "august",
+        "september",
+        "october",
+        "november",
+        "december",
+        "jan",
+        "feb",
+        "mar",
+        "apr",
+        "jun",
+        "jul",
+        "aug",
+        "sep",
+        "sept",
+        "oct",
+        "nov",
+        "dec",
+    }
+)
 
 
 def classify_stance(
@@ -1162,31 +1480,62 @@ def classify_stance(
     if _has_antonym_conflict(claim_raw_words, passage_raw_words):
         return "contradicting"
 
-    claim_neg = bool(claim_raw_words & _NEGATION_MARKERS)
+    predicate_terms = (claim_terms - entity_terms) - _GENERIC_CORROBORATION_TERMS
+    substantive_claim_count = max(1, len(claim_terms - _GENERIC_CORROBORATION_TERMS))
+    coverage = len(substantive_shared) / substantive_claim_count
+
+    claim_neg = bool(claim_raw_words & _NEGATION_MARKERS) or bool(
+        claim_raw_words & _PREVENTIVE_CLAIM_VERBS
+    )
     passage_neg = bool(passage_raw_words & _NEGATION_MARKERS)
     if (
         not negated_false
         and not claim_neg
         and passage_neg
-        and _has_targeted_negation(haystack, substantive_shared, claim_terms)
+        and _has_targeted_negation(
+            haystack,
+            substantive_shared,
+            claim_terms,
+            predicate_terms=predicate_terms,
+        )
     ):
         return "contradicting"
 
-    # Only block corroboration when both claim and passage cite a single conflicting event year.
+    # Only block corroboration when both claim and passage cite conflicting event years,
+    # unless a "ceased/stopped since YYYY" claim is refuted by later continued action.
     claim_years = set(re.findall(r"\b(?:19|20)\d{2}\b", claim_or_query))
     passage_years = set(re.findall(r"\b(?:19|20)\d{2}\b", passage_text))
-    if len(claim_years) == 1 and len(passage_years) == 1 and claim_years != passage_years:
+    if (
+        len(claim_years) == 1
+        and len(passage_years) == 1
+        and claim_years != passage_years
+        and not _is_temporal_continuity_contradiction(claim_or_query, passage_text)
+    ):
         return "related"
 
     # Require substantive domain overlap (exclude generic words like 'leaked'/'confirm').
     if len(substantive_shared) < 2:
         return "related"
 
+    if source_type == "news" and _has_incompatible_metric_contradiction(
+        claim_or_query,
+        passage_text,
+        substantive_shared=substantive_shared,
+        coverage=coverage,
+    ):
+        return "contradicting"
+
+    # Catch competing winner outcomes on the same competition (e.g. "X won final" vs "Y defeated Z")
+    if (
+        source_type == "news"
+        and bool({"won", "win", "winner"} & claim_raw_words)
+        and bool({"won", "win", "defeated", "defeat", "beat"} & passage_raw_words)
+        and _has_entity_or_location_conflict(claim_or_query, passage_text, for_contradiction=False)
+    ):
+        return "contradicting"
+
     # Distinguish encyclopedic entity mentions from predicate/event corroboration.
-    predicate_terms = (claim_terms - entity_terms) - _GENERIC_CORROBORATION_TERMS
     predicate_hits = len(predicate_terms & passage_terms)
-    substantive_claim_count = max(1, len(claim_terms - _GENERIC_CORROBORATION_TERMS))
-    coverage = len(substantive_shared) / substantive_claim_count
 
     if source_type == "wikipedia":
         if (len(substantive_shared) >= 3 and predicate_hits >= 2) or (
@@ -1205,7 +1554,13 @@ def classify_stance(
     if predicate_terms and predicate_hits == 0:
         return "related"
 
-    if len(substantive_shared) < 3 and coverage < 0.22:
+    non_date_predicates = predicate_terms - _CALENDAR_MONTH_TERMS
+    if len(non_date_predicates) >= 4:
+        non_date_hits = len(non_date_predicates & passage_terms)
+        if non_date_hits / len(non_date_predicates) < 0.28:
+            return "related"
+
+    if len(substantive_shared) < 3 and coverage < 0.30:
         return "related"
 
     return "corroborating"
@@ -1345,15 +1700,12 @@ def _has_topical_overlap(
 def _anchors_headline_rating(claim: str, passage: str) -> bool:
     """Check that a headline rating applies to the same claim."""
     claim_terms = set(tokenize_terms(claim)) - _GENERIC_CORROBORATION_TERMS
-    shared = len(claim_terms.intersection(tokenize_terms(passage)))
+    passage_terms = set(tokenize_terms(passage))
+    shared = len(claim_terms.intersection(passage_terms))
     years = r"\b(?:19|20)\d{2}\b"
     claim_years = set(re.findall(years, claim))
     evidence_years = set(re.findall(years, passage))
     if len(claim_years) == len(evidence_years) == 1 and claim_years != evidence_years:
-        return False
-    if shared >= max(min(3, len(claim_terms)), math.ceil(0.45 * len(claim_terms))):
-        return True
-    if shared < 3:
         return False
 
     def quantities(text: str) -> set[int]:
@@ -1365,7 +1717,26 @@ def _anchors_headline_rating(claim: str, passage: str) -> bool:
         }
         return {value for value in values if value >= 1000 and not 1900 <= value <= 2099}
 
-    return bool(quantities(claim) & quantities(passage))
+    claim_q = quantities(claim)
+    passage_q = quantities(passage)
+    if claim_q and passage_q and not (claim_q & passage_q):
+        return False
+
+    if shared >= max(min(3, len(claim_terms)), math.ceil(0.45 * len(claim_terms))):
+        return True
+    if re.search(r"\b(?:fact[- ]?check\s*:|claim\s+about)\b", passage, re.IGNORECASE):
+        proper_claim_terms = {
+            _normalize_token(tok)
+            for tok in re.findall(r"\b[A-Z][A-Za-z'-]{2,}\b", claim)
+            if tok.lower() not in STOP_WORDS
+            and _normalize_token(tok) not in _GENERIC_CORROBORATION_TERMS
+        }
+        if len(proper_claim_terms & passage_terms) >= 2:
+            return True
+    if shared < 3:
+        return False
+
+    return bool(claim_q & passage_q)
 
 
 def _headline_declares_false(title: str) -> bool:
@@ -1631,6 +2002,8 @@ def _has_entity_or_location_conflict(
         "pakistan",
         "karachi",
         "lahore",
+        "islamabad",
+        "peshawar",
         "kurram",
         "quetta",
         "kenya",
@@ -1646,9 +2019,42 @@ def _has_entity_or_location_conflict(
         "australia",
         "africa",
     }
+    pakistan_subregions = {
+        "islamabad",
+        "karachi",
+        "lahore",
+        "peshawar",
+        "quetta",
+        "rawalpindi",
+        "sindh",
+        "punjab",
+        "balochistan",
+        "khyber pakhtunkhwa",
+        "kurram",
+    }
+    non_homonym_org_suffixes = {
+        "division",
+        "ministry",
+        "department",
+        "authority",
+        "board",
+        "committee",
+        "commission",
+        "council",
+        "court",
+        "agency",
+    }
     if shared_non_ent or len(overlap_ents) == 1:
         for mc in missing_c:
             for ep in extra_p:
+                if (mc == "pakistan" and ep in pakistan_subregions) or (
+                    ep == "pakistan" and mc in pakistan_subregions
+                ):
+                    continue
+                if any(s in mc.split() for s in non_homonym_org_suffixes) or any(
+                    s in ep.split() for s in non_homonym_org_suffixes
+                ):
+                    continue
                 if (mc in qualifiers or len(mc.split()) >= 2) and (
                     ep in qualifiers or len(ep.split()) >= 2
                 ):
@@ -1728,7 +2134,15 @@ def apply_factual_stance_guards(
         return "related"
 
     # Historical or dated event mismatch must remain neutral unless debunking verbatim claim
-    if different_event_date(claim_text, passage_text) and not explicit_false_headline:
+    # or refuting a "ceased/stopped since YYYY" claim with later-year continued action.
+    if (
+        different_event_date(claim_text, passage_text)
+        and not explicit_false_headline
+        and not (
+            resolved == "contradicting"
+            and _is_temporal_continuity_contradiction(claim_text, passage_text)
+        )
+    ):
         return "related"
     if _CURRENT_CLAIM_TIME_RE.search(claim_text) and (
         _ARCHIVE_FOOTAGE_RE.search(passage_text)
@@ -1833,28 +2247,34 @@ def rerank_evidence_passages(
     nli_classifier: NLIStancePredictorProtocol | None = None,
     sentence_embedder: SentenceEmbedderProtocol | None = None,
     cross_encoder_reranker: CrossEncoderRerankerProtocol | None = None,
+    coherence_out: dict[int, float] | None = None,
 ) -> list[EvidencePassage]:
     """Rank evidence, group related stories, and score stance against the matched claim."""
     if not candidates or not claims:
         return []
 
+    claim_hypotheses = [_effective_claim_hypothesis(claim_text) for claim_text, _ in claims]
     corpus_texts = [_candidate_text(cand.title, cand.snippet) for cand in candidates]
     corpus_terms = [set(tokenize_terms(text)) for text in corpus_texts]
     story_keys = [cand.url or f"{cand.publisher}:{cand.title.casefold()}" for cand in candidates]
-    claim_term_sets = [tokenize_terms(claim_text) for claim_text, _ in claims]
+    claim_term_sets = [tokenize_terms(hyp_text) for hyp_text in claim_hypotheses]
     entity_terms = {tok for ent in (entities or ()) for tok in tokenize_terms(ent.text)}
 
     embedder = _select_sentence_embedder(sentence_embedder, nli_classifier)
     events = None
     semantic_floor = 0.50
+    claim_vectors: Sequence[Sequence[float]] | None = None
+    passage_vectors: Sequence[Sequence[float]] | None = None
     if embedder is not None:
         try:
-            vectors = embedder.embed_texts([*(claim for claim, _ in claims), *corpus_texts])
+            vectors = embedder.embed_texts([*claim_hypotheses, *corpus_texts])
             if len(vectors) == len(claims) + len(corpus_texts):
+                claim_vectors = vectors[: len(claims)]
+                passage_vectors = vectors[len(claims) :]
                 semantic_floor = float(getattr(embedder, "semantic_floor", 0.50))
                 events = cluster_events(
-                    vectors[: len(claims)],
-                    vectors[len(claims) :],
+                    claim_vectors,
+                    passage_vectors,
                     corpus_texts,
                     story_keys,
                     corpus_terms,
@@ -1868,10 +2288,16 @@ def rerank_evidence_passages(
             logger.warning("Event grouping unavailable.", extra={"error_type": type(exc).__name__})
 
     clusters = dict(zip(story_keys, events.groups, strict=True)) if events is not None else {}
+    cluster_coherence_map: dict[int, float] = (
+        dict(events.cluster_coherence) if events is not None else {}
+    )
     use_centering = bool(getattr(embedder, "embedding_centering", False)) if embedder else False
     per_claim_bm25 = [compute_bm25_scores(q_terms, corpus_texts) for q_terms in claim_term_sets]
 
-    scored_rows: list[tuple[float, int, NewsStanceHint, float | None, RawCandidatePassage]] = []
+    # Track original candidate index alongside score so selected passages can re-cluster cleanly.
+    scored_rows: list[
+        tuple[float, int, NewsStanceHint, float | None, int, RawCandidatePassage]
+    ] = []
     for cand_idx, cand in enumerate(candidates):
         doc_text = corpus_texts[cand_idx]
         doc_terms = corpus_terms[cand_idx]
@@ -1932,7 +2358,7 @@ def rerank_evidence_passages(
                     ):
                         combined = min(0.99, combined + 0.10)
             if cand.explicit_stance is None and different_event_date(
-                claims[claim_idx][0], doc_text
+                claim_hypotheses[claim_idx], doc_text
             ):
                 combined *= 0.72
             if combined > best_raw_score:
@@ -1940,7 +2366,7 @@ def rerank_evidence_passages(
                 best_claim_idx = claim_idx
                 best_semantic = semantic_for_claim
 
-        best_claim_text = claims[best_claim_idx][0]
+        best_claim_text = claim_hypotheses[best_claim_idx]
         if cand.explicit_stance is not None:
             stance = cand.explicit_stance
         else:
@@ -1950,6 +2376,18 @@ def rerank_evidence_passages(
                 entities=entities,
                 source_type=cand.source_type,
             )
+            has_explicit_refute = _headline_declares_false(cand.title) or any(
+                cue in doc_text.lower() for cue in _REFUTATION_CUES
+            )
+            if (
+                events is not None
+                and not use_centering
+                and best_semantic is not None
+                and best_semantic < 0.36
+                and stance in ("corroborating", "contradicting")
+                and not has_explicit_refute
+            ):
+                stance = "related"
 
         final_score = round(max(0.05, best_raw_score), 4)
         if final_score < 0.25:
@@ -1960,7 +2398,7 @@ def rerank_evidence_passages(
             and (best_semantic is None or best_semantic < semantic_floor)
         ):
             continue
-        scored_rows.append((final_score, best_claim_idx, stance, best_semantic, cand))
+        scored_rows.append((final_score, best_claim_idx, stance, best_semantic, cand_idx, cand))
 
     scored_rows.sort(key=lambda row: row[0], reverse=True)
 
@@ -1973,18 +2411,19 @@ def rerank_evidence_passages(
         try:
             top_k = min(len(scored_rows), max(limit * 3, 18))
             ce_pairs = [
-                (claims[row[1]][0], _candidate_text(row[4].title, row[4].snippet))
+                (claim_hypotheses[row[1]], _candidate_text(row[5].title, row[5].snippet))
                 for row in scored_rows[:top_k]
             ]
             ce_logits = cross_encoder_reranker.score_pairs(ce_pairs)
             if len(ce_logits) == top_k:
                 reranked_head: list[
-                    tuple[float, int, NewsStanceHint, float | None, RawCandidatePassage]
+                    tuple[float, int, NewsStanceHint, float | None, int, RawCandidatePassage]
                 ] = []
                 for row, logit in zip(scored_rows[:top_k], ce_logits, strict=True):
                     ce_prob = 1.0 / (1.0 + math.exp(-max(-20.0, min(20.0, float(logit)))))
-                    blended = round(min(0.99, (0.80 * row[0]) + (0.20 * ce_prob)), 4)
-                    reranked_head.append((blended, row[1], row[2], row[3], row[4]))
+                    boost = 0.10 * max(0.0, ce_prob - 0.55)
+                    blended = round(min(0.99, (0.80 * row[0]) + (0.20 * ce_prob) + boost), 4)
+                    reranked_head.append((blended, row[1], row[2], row[3], row[4], row[5]))
                 scored_rows = reranked_head + scored_rows[top_k:]
                 scored_rows.sort(key=lambda row: row[0], reverse=True)
         except Exception as exc:
@@ -1995,11 +2434,11 @@ def rerank_evidence_passages(
 
     # MMR-style duplicate suppression across high-overlap snippets while keeping
     # distinct outlets covering the same event so HDBSCAN can cluster multi-source coverage.
-    selected: list[tuple[float, int, NewsStanceHint, float | None, RawCandidatePassage]] = []
+    selected: list[tuple[float, int, NewsStanceHint, float | None, int, RawCandidatePassage]] = []
     selected_entries: list[tuple[set[str], str, str]] = []
     selected_story_claims: set[tuple[str, int]] = set()
     for row in scored_rows:
-        candidate = row[4]
+        candidate = row[5]
         doc = _candidate_text(candidate.title, candidate.snippet)
         cand_terms = set(tokenize_terms(doc))
         pub_key = (candidate.publisher or candidate.provider or "").casefold()
@@ -2029,10 +2468,12 @@ def rerank_evidence_passages(
             if nli_classifier.is_available():
                 nli_indices: list[int] = []
                 nli_pairs: list[tuple[str, str]] = []
-                for idx, (_score, claim_idx, _stance, sem_score, cand) in enumerate(selected):
+                for idx, (rel_score, claim_idx, old_stance, sem_score, orig_idx, cand) in enumerate(
+                    selected
+                ):
                     if cand.explicit_stance is not None:
                         continue
-                    claim_text = claims[claim_idx][0]
+                    claim_text = claim_hypotheses[claim_idx]
                     if is_open_question(claim_text):
                         continue
                     body = _candidate_text(cand.title, cand.snippet)
@@ -2052,6 +2493,15 @@ def rerank_evidence_passages(
                         and sem_score < 0.36
                         and not has_explicit_refute
                     ):
+                        if old_stance in ("corroborating", "contradicting"):
+                            selected[idx] = (
+                                rel_score,
+                                claim_idx,
+                                "related",
+                                sem_score,
+                                orig_idx,
+                                cand,
+                            )
                         continue
                     if cand.source_type == "wikipedia":
                         paren_match = re.search(r"\(([^)]+)\)", cand.title)
@@ -2097,9 +2547,11 @@ def rerank_evidence_passages(
                     nli_results = nli_classifier.predict_stance_batch(nli_pairs)
                     if len(nli_results) == len(nli_indices):
                         for pos, nli_score in zip(nli_indices, nli_results, strict=True):
-                            rel_score, claim_idx, old_stance, sem_score, cand = selected[pos]
+                            rel_score, claim_idx, old_stance, sem_score, orig_idx, cand = selected[
+                                pos
+                            ]
                             body_full = _candidate_text(cand.title, cand.snippet)
-                            claim_text = claims[claim_idx][0]
+                            claim_text = claim_hypotheses[claim_idx]
                             explicit_neg = _has_explicit_negation_cue(
                                 claim_text, cand.title, body_full
                             )
@@ -2119,9 +2571,17 @@ def rerank_evidence_passages(
                                     resolved_stance = "contradicting"
                                 elif (
                                     old_stance == "corroborating"
-                                    and ent >= 0.28
-                                    and ent > (con + 0.15)
-                                    and rel_score >= 0.35
+                                    and not explicit_neg
+                                    and (
+                                        (ent >= 0.28 and ent > (con + 0.15) and rel_score >= 0.35)
+                                        or (
+                                            sem_score is not None
+                                            and sem_score >= 0.78
+                                            and rel_score >= 0.70
+                                            and con < 0.08
+                                            and ent >= 0.14
+                                        )
+                                    )
                                 ):
                                     resolved_stance = "corroborating"
                                 else:
@@ -2144,13 +2604,20 @@ def rerank_evidence_passages(
                                 rel_score = _lift_score_with_nli_confidence(
                                     rel_score, nli_conf, cand.source_type
                                 )
-                            selected[pos] = (rel_score, claim_idx, resolved_stance, sem_score, cand)
+                            selected[pos] = (
+                                rel_score,
+                                claim_idx,
+                                resolved_stance,
+                                sem_score,
+                                orig_idx,
+                                cand,
+                            )
 
                         # Retry top sentence with NLI when multi-sentence snippet returns neutral.
                         sent_retry_pos: list[int] = []
                         sent_retry_pairs: list[tuple[str, str]] = []
                         for pos in nli_indices:
-                            rel_score, claim_idx, cur_stance, _sem, cand = selected[pos]
+                            rel_score, claim_idx, cur_stance, _sem, _orig, cand = selected[pos]
                             if cur_stance != "related":
                                 continue
                             snippet_sents = split_candidate_sentences(
@@ -2158,7 +2625,7 @@ def rerank_evidence_passages(
                             )
                             if len(snippet_sents) < 2:
                                 continue
-                            claim_text = claims[claim_idx][0]
+                            claim_text = claim_hypotheses[claim_idx]
                             best_sent = _select_best_evidence_sentence(claim_text, cand.snippet)
                             if not best_sent:
                                 continue
@@ -2185,9 +2652,11 @@ def rerank_evidence_passages(
                                     sent_conf = float(getattr(sent_nli, "confidence", 0.0))
                                     if sent_conf < 0.72:
                                         continue
-                                    rel_score, claim_idx, _old, sem_score, cand = selected[pos]
+                                    rel_score, claim_idx, _old, sem_score, orig_idx, cand = (
+                                        selected[pos]
+                                    )
                                     body_full = _candidate_text(cand.title, cand.snippet)
-                                    claim_text = claims[claim_idx][0]
+                                    claim_text = claim_hypotheses[claim_idx]
                                     explicit_neg = _has_explicit_negation_cue(
                                         claim_text, cand.title, body_full
                                     )
@@ -2215,6 +2684,7 @@ def rerank_evidence_passages(
                                             claim_idx,
                                             guarded,
                                             sem_score,
+                                            orig_idx,
                                             cand,
                                         )
                     selected.sort(key=lambda row: row[0], reverse=True)
@@ -2226,9 +2696,35 @@ def rerank_evidence_passages(
                 extra={"error_type": type(exc).__name__},
             )
 
+    # Second-stage HDBSCAN clustering on selected passages avoids discarded-noise splits.
+    if claim_vectors is not None and passage_vectors is not None and len(selected) >= 2:
+        try:
+            sel_indices = [row[4] for row in selected]
+            sel_docs = [corpus_texts[i] for i in sel_indices]
+            sel_keys = [story_keys[i] for i in sel_indices]
+            sel_terms = [corpus_terms[i] for i in sel_indices]
+            sel_vecs = [passage_vectors[i] for i in sel_indices]
+            sel_events = cluster_events(
+                claim_vectors,
+                sel_vecs,
+                sel_docs,
+                sel_keys,
+                sel_terms,
+                center_embeddings=use_centering,
+            )
+            clusters = dict(zip(sel_keys, sel_events.groups, strict=True))
+            cluster_coherence_map = dict(sel_events.cluster_coherence)
+        except Exception as exc:
+            logger.debug(
+                "Selected-passage HDBSCAN clustering fell back to initial groups.",
+                extra={"error_type": type(exc).__name__},
+            )
+
     raw_passages_out: list[EvidencePassage] = []
-    for idx, (rel_score, claim_idx, stance, sem_score, cand) in enumerate(selected, start=1):
-        claim_text = claims[claim_idx][0]
+    for idx, (rel_score, claim_idx, stance, sem_score, _orig_idx, cand) in enumerate(
+        selected, start=1
+    ):
+        claim_text = claim_hypotheses[claim_idx]
         body_full = _candidate_text(cand.title, cand.snippet)
         stance = apply_factual_stance_guards(
             claim_text,
@@ -2274,6 +2770,11 @@ def rerank_evidence_passages(
             passages.append(passage.model_copy(update={"event_cluster": cleaned_cid}))
         else:
             passages.append(passage)
+    if coherence_out is not None:
+        coherence_out.clear()
+        for old_cid, new_cid in cluster_remap.items():
+            if old_cid in cluster_coherence_map:
+                coherence_out[new_cid] = cluster_coherence_map[old_cid]
     return passages
 
 
@@ -2479,12 +2980,117 @@ def build_event_clusters(
     return summaries[:8]
 
 
+def extract_best_question_answer(
+    question: str,
+    passages: Sequence[EvidencePassage],
+    *,
+    cross_encoder_reranker: CrossEncoderRerankerProtocol | None = None,
+) -> tuple[str, EvidencePassage] | None:
+    """Select the most direct factual sentence answering a question from ranked passages."""
+    if not passages:
+        return None
+    q_low = question.strip().lower()
+    wh_match = re.search(r"\b(who|what|where|when|why|how|which)\b", q_low)
+    wh_type = wh_match.group(1) if wh_match else "what"
+    how_quantity = bool(re.search(r"\bhow\s+(?:many|much|old|long|tall|far|high|often)\b", q_low))
+    core_query = _strip_question_scaffolding(question)
+    query_terms = set(tokenize_terms(core_query)) - {
+        "who",
+        "what",
+        "where",
+        "when",
+        "why",
+        "how",
+        "which",
+        "tell",
+        "current",
+    }
+
+    candidates_scored: list[tuple[float, str, EvidencePassage]] = []
+    for passage in passages[:6]:
+        sents = split_candidate_sentences(passage.snippet, minimum_chars=18, maximum_chars=280)
+        if not sents:
+            cleaned = re.sub(r"\s+", " ", passage.snippet).strip()[:280]
+            if cleaned:
+                sents = [cleaned]
+        for sent in sents:
+            sent_low = sent.lower()
+            if sent.strip().endswith(("?", "؟")):
+                continue
+            sent_terms = set(tokenize_terms(sent))
+            overlap = len(query_terms & sent_terms) / max(1, len(query_terms))
+            score = (
+                (0.45 * float(passage.relevance_score))
+                + (0.20 * float(passage.semantic_score or passage.relevance_score))
+                + (0.25 * overlap)
+            )
+            if passage.source_type in {"wikipedia", "fact_check"}:
+                score += 0.08
+            if wh_type == "who" and re.search(
+                r"\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+\b|\b(?:president|prime minister|minister|"
+                r"king|queen|governor|chief|director|ceo|founder|leader)\b",
+                sent,
+            ):
+                score += 0.14
+            elif wh_type == "when" and re.search(
+                r"\b(?:19|20)\d{2}\b|\b(?:january|february|march|april|may|june|july|august|"
+                r"september|october|november|december)\b",
+                sent_low,
+            ):
+                score += 0.16
+            elif wh_type == "where" and re.search(
+                r"\b(?:in|at|near|located|situated|capital\s+of)\s+[A-Z][a-z]+\b", sent
+            ):
+                score += 0.14
+            elif (how_quantity or wh_type == "how") and re.search(
+                r"\b\d+(?:\.\d+)?%?\b|\b(?:million|billion|thousand|rupees|dollars)\b",
+                sent_low,
+            ):
+                score += 0.14
+            elif wh_type in {"what", "which"} and re.search(
+                r"\b(?:is|are|was|were|refers\s+to|means)\b", sent_low
+            ):
+                score += 0.08
+            elif wh_type == "why" and re.search(
+                r"\b(?:because|due\s+to|after|since|following|to\s+prevent|to\s+address)\b",
+                sent_low,
+            ):
+                score += 0.14
+            candidates_scored.append((score, sent, passage))
+
+    if not candidates_scored:
+        top = passages[0]
+        fallback = _select_best_evidence_sentence(question, top.snippet)
+        return (fallback, top) if fallback else None
+
+    candidates_scored.sort(key=lambda row: row[0], reverse=True)
+    top_pool = candidates_scored[:12]
+    if cross_encoder_reranker is not None and len(top_pool) > 1:
+        try:
+            if cross_encoder_reranker.is_available():
+                ce_pairs = [(question, sent) for _score, sent, _p in top_pool]
+                ce_logits = cross_encoder_reranker.score_pairs(ce_pairs)
+                if len(ce_logits) == len(top_pool):
+                    rescored = []
+                    for (base_score, sent, passage), logit in zip(top_pool, ce_logits, strict=True):
+                        ce_prob = 1.0 / (1.0 + math.exp(-max(-20.0, min(20.0, float(logit)))))
+                        rescored.append(((0.65 * base_score) + (0.35 * ce_prob), sent, passage))
+                    top_pool = rescored
+                    top_pool.sort(key=lambda row: row[0], reverse=True)
+        except Exception:
+            pass
+
+    _, best_sent, best_passage = top_pool[0]
+    return best_sent, best_passage
+
+
 def evaluate_claims_and_synthesize(
     claims: list[tuple[str, float]],
     passages: Sequence[EvidencePassage],
     *,
     event_clusters: Sequence[EventClusterSummary] | None = None,
     enable_decisive_verdicts: bool = True,
+    cross_encoder_reranker: CrossEncoderRerankerProtocol | None = None,
 ) -> tuple[list[ClaimVerificationItem], EvidenceVerdict, float | None, str | None]:
     """Aggregate passage stances per claim and synthesize a strictly grounded RAG summary."""
     if not claims:
@@ -2606,23 +3212,90 @@ def evaluate_claims_and_synthesize(
         + f"): {top_p.title[:160]}"
     )
 
+    lead_claim_text = claims[0][0]
+    open_q = len(claim_items) == 1 and is_open_question(lead_claim_text)
+    polar_q = len(claim_items) == 1 and is_polar_question(lead_claim_text)
+    direct_answer: tuple[str, EvidencePassage] | None = None
+    if open_q:
+        direct_answer = extract_best_question_answer(
+            lead_claim_text,
+            passages,
+            cross_encoder_reranker=cross_encoder_reranker,
+        )
+        if direct_answer is not None:
+            ans_sent, ans_p = direct_answer
+            prioritized_ids = list(dict.fromkeys([ans_p.id, *claim_items[0].evidence_ids]))[:4]
+            claim_items[0] = claim_items[0].model_copy(
+                update={
+                    "evidence_ids": prioritized_ids,
+                    "rationale": (
+                        f'Answered from retrieved reference coverage ([{ans_p.id}]): "{ans_sent}"'
+                    )[:600],
+                }
+            )
+
     quote_stances: tuple[NewsStanceHint, ...]
     if overall == "refuted":
-        verdict_phrase = f"Retrieved sources refute {refuted_count} of {len(claim_items)} claims."
+        prefix = "Answer: No — " if polar_q else ""
+        verdict_phrase = (
+            f"{prefix}Retrieved sources refute {refuted_count} of {len(claim_items)} claims."
+        )
         quote_stances = ("contradicting",)
     elif overall == "contested":
+        prefix = "Answer: Disputed — " if polar_q else ""
         verdict_phrase = (
-            f"Retrieved sources disagree on {contested_count} of {len(claim_items)} claims."
+            f"{prefix}Retrieved sources disagree on {contested_count} of {len(claim_items)} claims."
             if contested_count
-            else f"Retrieved sources support {supported_count} claim(s) and refute "
+            else f"{prefix}Retrieved sources support {supported_count} claim(s) and refute "
             f"{refuted_count} other claim(s)."
         )
         quote_stances = ("corroborating", "contradicting")
     elif overall in {"supported", "partially_supported"}:
+        prefix = "Answer: Yes — " if polar_q else ""
         verdict_phrase = (
-            f"Retrieved sources support {supported_count} of {len(claim_items)} claims."
+            f"{prefix}Retrieved sources support {supported_count} of {len(claim_items)} claims."
         )
         quote_stances = ("corroborating",)
+    elif open_q and direct_answer is not None:
+        ans_sent, ans_p = direct_answer
+        ans_src = ans_p.publisher or ans_p.provider
+        verdict_phrase = (
+            f'Direct answer from retrieved sources ([{ans_p.id}], {ans_src}): "{ans_sent}"'
+        )
+        quote_stances = ()
+    elif polar_q:
+        directional = max(
+            (
+                p
+                for p in passages
+                if p.stance in {"corroborating", "contradicting"} and p.relevance_score >= 0.55
+            ),
+            key=lambda p: p.relevance_score,
+            default=None,
+        )
+        if directional is not None:
+            dir_sent = _select_best_evidence_sentence(lead_claim_text, directional.snippet)
+            likely_label = "Yes" if directional.stance == "corroborating" else "No"
+            verdict_phrase = (
+                f"Answer: Likely {likely_label} (single-source signal [{directional.id}]; "
+                f'requires independent corroboration): "{dir_sent}"'
+            )
+        else:
+            fallback_ans = extract_best_question_answer(
+                lead_claim_text,
+                passages,
+                cross_encoder_reranker=cross_encoder_reranker,
+            )
+            if fallback_ans is not None:
+                ans_sent, ans_p = fallback_ans
+                verdict_phrase = (
+                    f'Answer: Inconclusive from retrieved coverage ([{ans_p.id}]): "{ans_sent}"'
+                )
+            else:
+                verdict_phrase = (
+                    "Retrieved material did not establish a Yes/No answer to the question."
+                )
+        quote_stances = ()
     else:
         verdict_phrase = "Retrieved material did not establish a verdict on any extracted claim."
         quote_stances = ()

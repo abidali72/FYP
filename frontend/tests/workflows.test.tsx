@@ -285,11 +285,7 @@ describe("End-to-end frontend workflows via Axios adapter", () => {
       </AppProviders>,
     );
 
-    const textarea = await screen.findByLabelText(
-      "Claim or article text",
-      undefined,
-      { timeout: 3_000 },
-    );
+    const textarea = await screen.findByLabelText("Claim or article text");
     const validText =
       "Officials in Geneva confirmed scheduled water pipeline maintenance across three central residential neighborhoods early today.";
     fireEvent.change(textarea, { target: { value: validText } });

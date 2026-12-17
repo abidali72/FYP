@@ -1,15 +1,21 @@
-import { AlertTriangle, BarChart3, RefreshCw, Trash2 } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowRight,
+  ChevronDown,
+  ClipboardList,
+  Files,
+  History,
+  Layers,
+  NotebookText,
+  RefreshCw,
+  Trash2,
+} from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { DisclaimerBanner } from "../components/common/DisclaimerBanner";
-import { PageHeader } from "../components/common/PageHeader";
-import {
-  Button,
-  EmptyState,
-  ErrorAlert,
-  ErrorState,
-  LoadingState,
-} from "../components/ui";
+import clipboard from "../assets/results-clipboard.webp";
+import { SampleReport } from "../features/results/SampleReport";
+import "./AnalysisResultsPage.css";
+import { Button, ErrorAlert, ErrorState, LoadingState } from "../components/ui";
 import { AnalysisReportView } from "../features/results/AnalysisReportView";
 import { useAnalysisSession } from "../hooks";
 import { deleteAnalysis, getAnalysis, listAnalyses } from "../services";
@@ -36,7 +42,7 @@ export function AnalysisResultsPage() {
     analysisId ? (getCachedAnalysis(analysisId) ?? null) : latestResponse,
   );
   const [recentItems, setRecentItems] = useState<AnalysisHistoryItem[]>([]);
-  const [loading, setLoading] = useState(Boolean(analysisId && !report));
+  const [loading, setLoading] = useState(!report);
   const [refreshing, setRefreshing] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -133,6 +139,12 @@ export function AnalysisResultsPage() {
   );
 
   useEffect(() => {
+    setConfirmingDelete(false);
+    setDeleteError(null);
+    setRefreshing(false);
+  }, [analysisId]);
+
+  useEffect(() => {
     activeAbortRef.current?.abort();
     const controller = new AbortController();
     activeAbortRef.current = controller;
@@ -147,10 +159,14 @@ export function AnalysisResultsPage() {
       loadLatestFromHistory(controller.signal);
     }
 
-    return () => controller.abort();
+    return () => activeAbortRef.current?.abort();
   }, [analysisId, fetchById, latestResponse, loadLatestFromHistory]);
 
+  // Loading the latest saved report already supplies the history picker.
+  const needsHistory =
+    Boolean(analysisId || latestResponse) && !recentItems.length;
   useEffect(() => {
+    if (!needsHistory) return;
     const controller = new AbortController();
     void (async () => {
       try {
@@ -166,7 +182,7 @@ export function AnalysisResultsPage() {
       }
     })();
     return () => controller.abort();
-  }, []);
+  }, [needsHistory]);
 
   useEffect(() => {
     if (!confirmingDelete) {
@@ -187,7 +203,10 @@ export function AnalysisResultsPage() {
       activeAbortRef.current?.abort();
       const controller = new AbortController();
       activeAbortRef.current = controller;
-      fetchById(targetId, { signal: controller.signal, forceRefresh: true });
+      fetchById(targetId, {
+        signal: controller.signal,
+        forceRefresh: !!report,
+      });
       return;
     }
     activeAbortRef.current?.abort();
@@ -254,65 +273,90 @@ export function AnalysisResultsPage() {
     return Array.from(map.entries());
   }, [recentItems, recentResponses, report]);
 
+  const showSample = !loading && !error && !report;
   return (
-    <div>
-      <PageHeader
-        title="Analysis results"
-        description="Overall assessment and per-module results."
-        actions={
-          <div className="flex flex-wrap items-center gap-2">
-            {pickerOptions.length > 0 && (
+    <div className="rp-page">
+      <div className="aw-intro">
+        <div>
+          <p className="aw-kicker">Verification report</p>
+          <h1>
+            Analysis <em>results.</em>
+          </h1>
+          <p className="aw-lede">
+            {showSample
+              ? "No saved reports yet. Explore the sample below or run an analysis to see your own results."
+              : "Review the assessment, compare sources and see how each check contributed to your result."}
+          </p>
+          <div className="rp-actions">
+            <Link to="/analyze">
+              <span>New analysis</span>
+              <ArrowRight size={18} />
+            </Link>
+            <Link to="/history">
+              <History size={17} />
+              Open history
+            </Link>
+          </div>
+        </div>
+        <img src={clipboard} width="900" height="500" alt="" />
+      </div>
+      {(pickerOptions.length > 0 || report) && (
+        <div className="rp-tools">
+          {pickerOptions.length > 0 && (
+            <label>
+              <ClipboardList size={18} />
               <select
                 aria-label="Switch saved analysis report"
                 value={report?.analysis_id ?? ""}
+                disabled={deleting}
                 onChange={(e) => {
-                  if (e.target.value) {
+                  if (e.target.value)
                     navigate(`/results/${encodeURIComponent(e.target.value)}`);
-                  }
                 }}
-                className="h-9 rounded-md border border-border-subtle bg-surface px-2.5 text-sm text-ink focus:border-accent focus:outline-none"
               >
+                {!report && (
+                  <option value="" disabled>
+                    Choose a report
+                  </option>
+                )}
                 {pickerOptions.map(([id, label]) => (
                   <option key={id} value={id}>
                     {label}
                   </option>
                 ))}
               </select>
-            )}
-            {report && (
-              <>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={handleRefresh}
-                  isLoading={refreshing}
-                  disabled={deleting}
-                  leftIcon={
-                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                  }
-                >
-                  Refresh
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  aria-label={`Delete report ${report.analysis_id}`}
-                  onClick={() => setConfirmingDelete(true)}
-                  disabled={refreshing || deleting}
-                  leftIcon={
-                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  }
-                >
-                  Delete
-                </Button>
-              </>
-            )}
-          </div>
-        }
-      />
-
+              <ChevronDown size={16} />
+            </label>
+          )}
+          {report && (
+            <>
+              <button
+                type="button"
+                aria-label="Refresh"
+                title="Refresh"
+                disabled={refreshing || deleting}
+                onClick={handleRefresh}
+              >
+                <RefreshCw
+                  className={refreshing ? "animate-spin" : ""}
+                  size={16}
+                />
+                <span>{refreshing ? "Refreshing" : "Refresh"}</span>
+              </button>
+              <button
+                type="button"
+                title="Delete report"
+                aria-label={`Delete report ${report.analysis_id}`}
+                disabled={refreshing || deleting}
+                onClick={() => setConfirmingDelete(true)}
+              >
+                <Trash2 size={16} />
+                <span>Delete</span>
+              </button>
+            </>
+          )}
+        </div>
+      )}
       {deleteError && (
         <ErrorAlert
           title="Couldn't delete analysis"
@@ -320,9 +364,7 @@ export function AnalysisResultsPage() {
           className="mb-4"
         />
       )}
-
       {loading && <LoadingState title="Loading analysis results" />}
-
       {!loading && error && (
         <ErrorState
           title="Couldn't load analysis results"
@@ -330,38 +372,36 @@ export function AnalysisResultsPage() {
           onRetry={handleRefresh}
         />
       )}
-
-      {!loading && !error && !report && (
-        <EmptyState
-          title="No analysis selected"
-          description="Run an analysis or open one from History."
-          icon={<BarChart3 className="h-5 w-5" aria-hidden="true" />}
-          action={
-            <div className="flex flex-wrap justify-center gap-2">
-              <Link
-                to="/analyze"
-                className="inline-flex h-8 items-center rounded-md bg-accent px-3 text-xs font-medium text-white hover:bg-accent-hover dark:text-slate-950"
-              >
-                New analysis
-              </Link>
-              <Link
-                to="/history"
-                className="inline-flex h-8 items-center rounded-md border border-border-subtle bg-surface px-3 text-xs font-medium text-ink hover:bg-elevated"
-              >
-                Open history
-              </Link>
-            </div>
-          }
-        />
-      )}
-
+      {showSample && <SampleReport />}
       {!loading && !error && report && (
-        <>
-          <DisclaimerBanner className="mb-6 rounded-lg border" />
-          <AnalysisReportView response={report} />
-        </>
+        <div className="aw-report rp-report">
+          <nav aria-label="Report sections">
+            <a href="#assessment">
+              <ClipboardList size={16} />
+              Assessment
+            </a>
+            {(report.results.verification || report.results.url_extraction) && (
+              <a href="#report-evidence">
+                <Files size={16} />
+                Evidence
+              </a>
+            )}
+            <a href="#report-modules">
+              <Layers size={16} />
+              Modules
+            </a>
+            <a href="#report-notes">
+              <NotebookText size={16} />
+              Notes
+            </a>
+          </nav>
+          <AnalysisReportView
+            key={report.analysis_id}
+            response={report}
+            standalone
+          />
+        </div>
       )}
-
       {confirmingDelete && report && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-ink/50 p-4"
@@ -372,7 +412,7 @@ export function AnalysisResultsPage() {
             aria-modal="true"
             aria-labelledby="confirm-report-delete-title"
             aria-describedby="confirm-report-delete-desc"
-            className="w-full max-w-md rounded-lg border border-border-subtle bg-surface p-5 shadow-lg"
+            className="w-full max-w-md rounded-2xl border border-border-subtle bg-surface p-6 shadow-lg"
           >
             <div className="flex items-start gap-3">
               <AlertTriangle
@@ -388,7 +428,7 @@ export function AnalysisResultsPage() {
                 </h4>
                 <p
                   id="confirm-report-delete-desc"
-                  className="text-xs leading-relaxed text-ink-secondary"
+                  className="break-words text-sm leading-relaxed text-ink-secondary"
                 >
                   This will permanently remove report{" "}
                   <span className="font-mono font-medium text-ink">
@@ -404,6 +444,7 @@ export function AnalysisResultsPage() {
               <Button
                 type="button"
                 variant="outline"
+                autoFocus
                 size="sm"
                 disabled={deleting}
                 onClick={() => setConfirmingDelete(false)}

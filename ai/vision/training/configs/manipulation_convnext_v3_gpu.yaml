@@ -1,0 +1,54 @@
+# Next-Gen v3 GPU manipulation & GenAI detector on ConvNeXt-Tiny.
+# Combines modern Diffusion/Flux/GPT-4o (Parveshiiii, Rapidata Flux-2-pro, Tigger-jpeg),
+# Sora-2 / Veo-3 / Veo-3.1 AI video keyframes, non-eval CIFAKE, and authentic photography/FFHQ portrait
+# hard negatives with symmetric compression, resize, WebP, and aspect augmentations.
+
+task: manipulation
+architecture: torchvision_convnext_tiny
+model_id: convnext-tiny-manipulation-v3-gpu
+version: "3.0.0"
+base_model: torchvision/convnext_tiny
+pretrained_backbone: true
+
+dataset:
+  manifest_path: datasets/processed/vision_manipulation_v3_gpu/manifest.jsonl
+  require_disjoint_groups: true
+
+labels:
+  - authentic
+  - manipulated
+
+label_polarity:
+  authentic: authentic
+  manipulated: manipulated
+
+input_size: 224
+batch_size: 32
+eval_batch_size: 64
+epochs: 8
+learning_rate: 1.0e-4
+weight_decay: 0.02
+grad_clip: 1.0
+label_smoothing: 0.05
+lr_scheduler: cosine
+warmup_ratio: 0.08
+selection_metric: balanced_fpr_f1
+jpeg_aug_quality_range:
+  - 30
+  - 95
+scale_crop_aug_prob: 0.30
+webp_aug_prob: 0.15
+grayscale_aug_prob: 0.06
+color_jitter_aug_prob: 0.20
+seed: 42
+class_weighting: true
+early_stopping_patience: 3
+device: auto
+
+license: "BSD-3-Clause (torchvision ConvNeXt-Tiny); MIT + Apache-2.0 + CC-BY-4.0 + CDLA-Permissive-2.0 (Parveshiiii, Tigger-jpeg, CIFAKE, FFHQ-512, Rapidata Flux/Sora2/Veo3, SoraVideo)"
+training_datasets:
+  - "Parveshiiii/AI-vs-Real balanced modern real vs AI imagery (MIT)"
+  - "Rapidata/Flux-2-pro_t2i_human_preference 1024px Flux-2-Pro & GPT-4o generations (CDLA-Permissive-2.0)"
+  - "Rapidata Sora-2 / Veo-3 / Veo-3.1 & ShiyumeMeguri/SoraVideo AI video frames (Apache-2.0 / CC-BY-4.0)"
+  - "Tigger-jpeg/ai-generated-images-classifier train split (Apache-2.0) + yanbax/CIFAKE non-eval (MIT)"
+  - "Ryan-sjtu/ffhq512-caption authentic close-up portrait hard negatives (MIT)"

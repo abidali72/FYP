@@ -1,5 +1,6 @@
 """VisionService orchestrating image/video validation, ELA, EXIF, and neural inference."""
 
+import re
 import time
 from collections.abc import Sequence
 from pathlib import Path
@@ -10,6 +11,7 @@ import numpy as np
 from ai.base.registry import ModelRegistry, RegistryError
 from ai.vision.config import VisionConfig
 from ai.vision.inference.decision import (
+    _frame_risk_and_confidence,
     aggregate_vision_result,
     deepfake_decision,
     manipulation_decision,
@@ -23,11 +25,15 @@ from ai.vision.models.face_detector import (
     FaceDetectorProtocol,
     load_face_detector_from_registry,
 )
-from ai.vision.models.loader import VisionClassifierProtocol, load_classifier_from_registry
+from ai.vision.models.loader import (
+    VisionClassifierProtocol,
+    load_classifier_from_registry,
+)
 from ai.vision.preprocessing.face_crop import crop_face_with_margin
 from ai.vision.preprocessing.forensics import compute_ela, inspect_exif
 from ai.vision.preprocessing.image import load_rgb_image
 from ai.vision.preprocessing.validation import VisionValidationError
+from ai.vision.video.aggregator import build_flagged_frames
 from ai.vision.video.extractor import extract_video_keyframes
 from shared.contracts.common import ModelMetadata
 from shared.contracts.enums import ErrorCode, InputType, ModuleStatus
@@ -36,10 +42,40 @@ from shared.contracts.vision import (
     DeepfakePrediction,
     ELAArtifact,
     EXIFForensics,
+    FlaggedVideoFrame,
     ManipulationPrediction,
     VisionResult,
 )
 from shared.interfaces.vision_service import SampledFrame
+
+
+def _center_detail_crop(rgb_array: np.ndarray) -> np.ndarray:
+    """Return a native-detail centered crop for high-resolution imagery."""
+    height, width = rgb_array.shape[:2]
+    side = min(max(224, min(height, width) // 2), min(height, width))
+    y0 = max(0, (height - side) // 2)
+    x0 = max(0, (width - side) // 2)
+    return rgb_array[y0 : y0 + side, x0 : x0 + side]
+
+
+def _blend_probs(
+    full_probs: Sequence[float],
+    crop_probs: Sequence[float],
+    manip_indices: Sequence[int],
+) -> list[float]:
+    """Blend full-frame and detail-crop probabilities cleanly without losing local AI artifacts."""
+    full_arr = [float(p) for p in full_probs]
+    crop_arr = [float(p) for p in crop_probs]
+    if len(full_arr) != len(crop_arr) or not manip_indices:
+        return full_arr
+    full_manip = sum(full_arr[i] for i in manip_indices)
+    crop_manip = sum(crop_arr[i] for i in manip_indices)
+    crop_w = 0.80 if (crop_manip >= 0.92 and full_manip >= 0.45) else 0.35
+    blended = [(1.0 - crop_w) * a + crop_w * b for a, b in zip(full_arr, crop_arr, strict=True)]
+    total = sum(blended)
+    if total > 0.0:
+        blended = [v / total for v in blended]
+    return blended
 
 
 def _is_flat_graphic(rgb_array: np.ndarray) -> bool:
@@ -101,7 +137,7 @@ class VisionService:
                     else ModelRegistry.load(self.config.registry_path)
                 )
             except RegistryError as exc:
-                warnings.append(f"registry_error:{exc}")
+                warnings.append(f"registry_error:{type(exc).__name__}")
                 registry = ModelRegistry(
                     schema_version="1.0",
                     models={},
@@ -151,7 +187,7 @@ class VisionService:
             OSError,
             RuntimeError,
         ) as exc:
-            warnings.append(f"model_load_error:{role}:{exc}")
+            warnings.append(f"model_load_error:{role}:{type(exc).__name__}")
             return None, "error"
         if loaded is None:
             return None, "missing"
@@ -174,7 +210,9 @@ class VisionService:
             OSError,
             RuntimeError,
         ) as exc:
-            warnings.append(f"model_load_error:{self.config.face_detector_role}:{exc}")
+            warnings.append(
+                f"model_load_error:{self.config.face_detector_role}:{type(exc).__name__}"
+            )
             return None, "error"
         if loaded is None:
             return None, "missing"
@@ -184,6 +222,25 @@ class VisionService:
         """Return availability status ('loaded', 'missing', or 'error') per vision role."""
         self._ensure_loaded()
         return dict(self._model_states)
+
+    def check_inference(self) -> None:
+        """Exercise each classifier even when the synthetic frame contains no faces."""
+        self._ensure_loaded()
+        if self._face_detector is None or self._manip is None or self._deepfake is None:
+            raise RuntimeError("Required vision model unavailable")
+        frame = np.zeros((320, 320, 3), dtype=np.uint8)
+        self._face_detector.detect(frame)
+        for classifier in (self._manip, self._deepfake):
+            scores = np.asarray(classifier.predict_proba([frame]))
+            if (
+                scores.ndim != 2
+                or scores.shape[0] != 1
+                or scores.shape[1] < 2
+                or not np.isfinite(scores).all()
+                or (scores < 0).any()
+                or not np.isclose(scores.sum(), 1.0, atol=0.01)
+            ):
+                raise RuntimeError("Invalid vision prediction")
 
     def analyze(
         self,
@@ -304,6 +361,13 @@ class VisionService:
         sampled_count = len(frames)
         active_metas: list[ModelMetadata] = []
         unavailable_roles: list[str] = []
+        safe_stem = re.sub(r"[^A-Za-z0-9_-]+", "_", resolved_path.stem or "frame").strip("_")[:48]
+        if not safe_stem:
+            safe_stem = "frame"
+
+        manip_per_frame: dict[int, float] = {}
+        df_per_frame: dict[int, float] = {}
+        max_face_area_ratio: float | None = None
 
         # 1. Whole-image / keyframe manipulation detection
         if self._manip is None:
@@ -316,9 +380,44 @@ class VisionService:
             try:
                 m_start = time.perf_counter()
                 frame_arrays = [frame.rgb_array for frame in frames]
-                manip_probs = self._manip.predict_proba(frame_arrays)
+                manip_probs = [list(row) for row in self._manip.predict_proba(frame_arrays)]
+                manip_indices = [
+                    idx
+                    for idx, lbl in enumerate(self._manip.card.labels)
+                    if self._manip.card.label_polarity.get(lbl) == "manipulated"
+                ]
+                hd_candidates = [
+                    (
+                        idx,
+                        sum(float(manip_probs[idx][m_i]) for m_i in manip_indices)
+                        if manip_indices
+                        else 0.0,
+                    )
+                    for idx, frame in enumerate(frames)
+                    if min(frame.height, frame.width) >= 448
+                    and not _is_flat_graphic(frame.rgb_array)
+                ]
+                if hd_candidates and len(manip_probs) == len(frames):
+                    if is_video and len(hd_candidates) > 6:
+                        hd_candidates.sort(key=lambda item: item[1], reverse=True)
+                        hd_candidates = hd_candidates[:6]
+                    crop_indices = [item[0] for item in hd_candidates]
+                    crop_arrays = [_center_detail_crop(frames[i].rgb_array) for i in crop_indices]
+                    crop_probs = self._manip.predict_proba(crop_arrays)
+                    if len(crop_probs) == len(crop_indices):
+                        for pos, frame_idx in enumerate(crop_indices):
+                            manip_probs[frame_idx] = _blend_probs(
+                                manip_probs[frame_idx],
+                                crop_probs[pos],
+                                manip_indices,
+                            )
+
                 m_ms = int((time.perf_counter() - m_start) * 1000)
                 active_metas.append(self._manip.metadata.model_copy(update={"latency_ms": m_ms}))
+                for frame, probs in zip(frames, manip_probs, strict=True):
+                    f_score, _ = _frame_risk_and_confidence(probs, self._manip.card, "manipulated")
+                    manip_per_frame[frame.frame_index] = f_score
+
                 manip_pred = manipulation_decision(
                     manip_probs,
                     self._manip.card,
@@ -358,7 +457,11 @@ class VisionService:
                 for frame in frames:
                     boxes = self._face_detector.detect(frame.rgb_array)
                     start_idx = len(all_crops)
+                    frame_area = float(max(1, frame.width * frame.height))
                     for box in boxes:
+                        area_ratio = float(box.width * box.height) / frame_area
+                        if max_face_area_ratio is None or area_ratio > max_face_area_ratio:
+                            max_face_area_ratio = area_ratio
                         if (
                             self._deepfake.card.model_id == "vit-deepfake-vs-real-baseline"
                             and min(box.width, box.height) < 64
@@ -391,6 +494,15 @@ class VisionService:
                         (frame, all_face_probs[s_idx:e_idx])
                         for frame, s_idx, e_idx in frame_crop_slices
                     ]
+                    for frame, face_probs_list in paired:
+                        if not face_probs_list:
+                            continue
+                        best_df = max(
+                            _frame_risk_and_confidence(p, self._deepfake.card, "deepfake")[0]
+                            for p in face_probs_list
+                        )
+                        df_per_frame[frame.frame_index] = best_df
+
                     deepfake_pred = deepfake_decision(
                         paired,
                         total_faces=total_faces,
@@ -399,7 +511,7 @@ class VisionService:
                         config=self.config,
                         is_video=is_video,
                         artifact_output_dir=artifact_output_dir,
-                        artifact_stem=resolved_path.stem or "frame",
+                        artifact_stem=safe_stem,
                         artifact_url_prefix=artifact_url_prefix,
                     )
             except Exception:
@@ -409,6 +521,27 @@ class VisionService:
                     faces_detected=0,
                     frames_evaluated=sampled_count,
                 )
+
+        vision_flagged: list[FlaggedVideoFrame] = []
+        if is_video and (manip_per_frame or df_per_frame):
+            combined_pairs = [
+                (
+                    frame,
+                    max(
+                        df_per_frame.get(frame.frame_index, 0.0),
+                        manip_per_frame.get(frame.frame_index, 0.0),
+                    ),
+                )
+                for frame in frames
+            ]
+            combined_threshold = min(self.config.frame_flag_threshold, 0.55)
+            vision_flagged = build_flagged_frames(
+                combined_pairs,
+                flag_threshold=combined_threshold,
+                artifact_output_dir=artifact_output_dir,
+                artifact_stem=safe_stem,
+                artifact_url_prefix=artifact_url_prefix,
+            )
 
         model_meta = active_metas[0] if active_metas else None
         sub_models = active_metas[1:] if len(active_metas) > 1 else []
@@ -426,4 +559,6 @@ class VisionService:
             warnings=warnings,
             processing_ms=elapsed_ms,
             unavailable_roles=unavailable_roles,
+            max_face_area_ratio=max_face_area_ratio,
+            flagged_frames=vision_flagged,
         )

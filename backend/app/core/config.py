@@ -123,9 +123,10 @@ class Settings(BaseSettings):
     text_analysis_timeout_seconds: float = Field(default=90.0, gt=0.0, le=300.0)
     image_analysis_timeout_seconds: float = Field(default=120.0, gt=0.0, le=300.0)
     video_analysis_timeout_seconds: float = Field(default=180.0, gt=0.0, le=600.0)
-    url_analysis_timeout_seconds: float = Field(default=55.0, gt=0.0, le=300.0)
+    url_analysis_timeout_seconds: float = Field(default=110.0, gt=0.0, le=300.0)
     module_timeout_seconds: float = Field(default=75.0, gt=0.0, le=300.0)
     warmup_on_startup: bool = Field(default=False)
+    low_memory_inference: bool = False
 
     # URL Fetching & Article Extraction
     url_fetch_timeout_seconds: float = Field(default=15.0, gt=0.5, le=60.0)
@@ -147,6 +148,8 @@ class Settings(BaseSettings):
     enable_cross_encoder_reranking: bool = True
     enable_bert_sentence_embeddings: bool = True
     sentence_embedding_model_id: str = "sentence-transformers/all-MiniLM-L6-v2"
+    enable_urdu_translation: bool = True
+    urdu_translation_model_id: str = "Helsinki-NLP/opus-mt-ur-en"
     verification_cache_ttl_seconds: int = Field(default=600, ge=0, le=86400)
     verification_cache_max_entries: int = Field(default=256, ge=0, le=4096)
     enable_google_fact_check: bool = True
@@ -229,6 +232,18 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _validate_security_settings(self) -> "Settings":
+        if self.release_mode:
+            # Customer text and place names stay local unless explicitly enabled.
+            if "verification_allow_live" not in self.model_fields_set:
+                self.verification_allow_live = False
+            if "geocoder_allow_live" not in self.model_fields_set:
+                self.geocoder_allow_live = False
+        if not self.verification_allow_live:
+            self.enable_google_fact_check = False
+            self.enable_newsapi = False
+            self.enable_claimbuster = False
+            self.enable_open_news_rag = False
+            self.enable_wikipedia_rag = False
         if self.cors_allow_credentials and "*" in self.cors_origins:
             raise ValueError(
                 "Wildcard '*' in cors_origins is not permitted when cors_allow_credentials is True."
@@ -265,6 +280,10 @@ class Settings(BaseSettings):
                     "Placeholder password in DATABASE_URL is not permitted in production."
                 )
         return self
+
+    @property
+    def release_mode(self) -> bool:
+        return self.app_env in {"production", "staging"}
 
     @property
     def analysis_login_required(self) -> bool:

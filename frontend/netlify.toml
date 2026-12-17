@@ -1,13 +1,10 @@
 [build]
-  command = "npm run build"
+  command = "VITE_API_BASE_URL=/api/v1 npm run build && node scripts/netlify-proxy.mjs"
   publish = "dist"
 
 [build.environment]
   NODE_VERSION = "24"
-  # REQUIRED for a live deployment: point the SPA at the deployed backend.
-  # Example: VITE_API_BASE_URL = "https://sentilliq-api.onrender.com/api/v1"
-  # Without it the app calls same-origin /api/v1, which this SPA fallback
-  # answers with index.html and the UI reports the backend as offline (503).
+  # Set BACKEND_ORIGIN in Netlify. The build generates same-origin proxy rules.
 
 # Security headers for every response (the API sets its own equivalents).
 [[headers]]
@@ -18,8 +15,3 @@
     Referrer-Policy = "no-referrer"
     Permissions-Policy = "camera=(), microphone=(), geolocation=()"
     Strict-Transport-Security = "max-age=31536000; includeSubDomains"
-
-[[redirects]]
-  from = "/*"
-  to = "/index.html"
-  status = 200

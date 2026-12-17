@@ -1,39 +1,57 @@
-import { ArrowRight, Database, FileText, RefreshCw } from "lucide-react";
+import {
+  ArrowRight,
+  ArrowUpRight,
+  ChartColumn,
+  ChevronLeft,
+  ChevronRight,
+  FileText,
+  Files,
+  Film,
+  Image as ImageIcon,
+  Link2,
+  RefreshCw,
+} from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import computer from "../../assets/workspace-computer.webp";
 import {
   ActivityTimelineChart,
-  Badge,
-  Button,
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardSkeleton,
-  CardTitle,
   DistributionBarList,
   DonutChart,
-  EmptyState,
   ErrorAlert,
+  LoadingState,
   RiskTierBadge,
-  StatCard,
   type ActivityDayBucket,
-  type BadgeVariant,
   type DistributionBarItem,
-  type DonutSegment,
-  type StatStatus,
 } from "../../components/ui";
 import { useDashboardTelemetry } from "../../hooks";
 import { listAnalyses } from "../../services";
 import type { AnalysisHistoryItem } from "../../types";
 import {
-  formatLatency,
   formatScorePercent,
   formatTimestamp,
   isRequestCanceled,
   normalizeApiError,
   type NormalizedApiError,
 } from "../../utils";
+import { WorkspaceStatus } from "./WorkspaceStatus";
+
+const tools = [
+  {
+    mode: "text",
+    label: "Text",
+    icon: FileText,
+    copy: "Check a claim or article",
+  },
+  { mode: "url", label: "URL", icon: Link2, copy: "Review a webpage" },
+  {
+    mode: "image",
+    label: "Image",
+    icon: ImageIcon,
+    copy: "Inspect a photo or screenshot",
+  },
+  { mode: "video", label: "Video", icon: Film, copy: "Examine video frames" },
+] as const;
 
 interface ClassificationCounts {
   low: number;
@@ -161,11 +179,10 @@ function summarizeClassificationFromItems(
 export function OverviewDashboardFeature() {
   const telemetry = useDashboardTelemetry();
   const connectionState = telemetry?.connectionState ?? "offline";
-  const health = telemetry?.health ?? null;
-  const readiness = telemetry?.readiness ?? null;
 
   const [data, setData] = useState<DashboardStateData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [start, setStart] = useState(0);
   const [error, setError] = useState<NormalizedApiError | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -178,137 +195,86 @@ export function OverviewDashboardFeature() {
 
     void (async () => {
       try {
-        const [
-          allRes,
-          textRes,
-          urlRes,
-          imageRes,
-          memeRes,
-          screenshotRes,
-          videoRes,
-        ] = await Promise.all([
-          listAnalyses({ page: 1, page_size: 100 }, controller.signal),
-          listAnalyses(
-            { page: 1, page_size: 1, input_type: "text" },
-            controller.signal,
-          ),
-          listAnalyses(
-            { page: 1, page_size: 1, input_type: "url" },
-            controller.signal,
-          ),
-          listAnalyses(
-            { page: 1, page_size: 1, input_type: "image" },
-            controller.signal,
-          ),
-          listAnalyses(
-            { page: 1, page_size: 1, input_type: "meme" },
-            controller.signal,
-          ),
-          listAnalyses(
-            { page: 1, page_size: 1, input_type: "screenshot" },
-            controller.signal,
-          ),
-          listAnalyses(
-            { page: 1, page_size: 1, input_type: "video" },
-            controller.signal,
-          ),
-        ]);
-
-        if (controller.signal.aborted) {
-          return;
-        }
-
-        let classificationCounts: ClassificationCounts | null = null;
-        if (allRes.total === 0) {
-          classificationCounts = {
-            low: 0,
-            moderate: 0,
-            high: 0,
-            inconclusive: 0,
-            unscored: 0,
-          };
-        } else if (allRes.items.length >= allRes.total) {
-          classificationCounts = summarizeClassificationFromItems(allRes.items);
-        } else if (allRes.items.length > 0) {
-          const [lowRes, modRes, highRes, incRes] = await Promise.all([
-            listAnalyses(
-              { page: 1, page_size: 1, risk_tier: "low" },
-              controller.signal,
+        const allRes = await listAnalyses(
+          { page: 1, page_size: 100 },
+          controller.signal,
+        );
+        if (controller.signal.aborted) return;
+        const { items, total } = allRes;
+        const complete = items.length >= total;
+        const countType = async (
+          input_type: AnalysisHistoryItem["input_type"],
+        ) =>
+          complete
+            ? items.filter((item) => item.input_type === input_type).length
+            : (
+                await listAnalyses(
+                  { page: 1, page_size: 1, input_type },
+                  controller.signal,
+                )
+              ).total;
+        const [text, url, imageOnly, meme, screenshot, video] =
+          await Promise.all(
+            (
+              ["text", "url", "image", "meme", "screenshot", "video"] as const
+            ).map(countType),
+          );
+        if (controller.signal.aborted) return;
+        let classificationCounts: ClassificationCounts | null = complete
+          ? summarizeClassificationFromItems(items)
+          : null;
+        if (!complete && items.length) {
+          const [low, moderate, high, inconclusive] = await Promise.all(
+            (["low", "moderate", "high", "inconclusive"] as const).map(
+              async (risk_tier) =>
+                (
+                  await listAnalyses(
+                    { page: 1, page_size: 1, risk_tier },
+                    controller.signal,
+                  )
+                ).total,
             ),
-            listAnalyses(
-              { page: 1, page_size: 1, risk_tier: "moderate" },
-              controller.signal,
-            ),
-            listAnalyses(
-              { page: 1, page_size: 1, risk_tier: "high" },
-              controller.signal,
-            ),
-            listAnalyses(
-              { page: 1, page_size: 1, risk_tier: "inconclusive" },
-              controller.signal,
-            ),
-          ]);
-          if (controller.signal.aborted) {
-            return;
-          }
-          const tierSum =
-            lowRes.total + modRes.total + highRes.total + incRes.total;
-          if (tierSum <= allRes.total) {
+          );
+          const unscored = total - low - moderate - high - inconclusive;
+          if (unscored >= 0)
             classificationCounts = {
-              low: lowRes.total,
-              moderate: modRes.total,
-              high: highRes.total,
-              inconclusive: incRes.total,
-              unscored: Math.max(0, allRes.total - tierSum),
+              low,
+              moderate,
+              high,
+              inconclusive,
+              unscored,
             };
-          }
         }
-
-        let completedCount = 0;
-        let partialCount = 0;
-        let failedCount = 0;
-        for (const item of allRes.items) {
-          if (item.status === "completed") {
-            completedCount += 1;
-          } else if (item.status === "partial") {
-            partialCount += 1;
-          } else if (item.status === "failed") {
-            failedCount += 1;
-          }
-        }
-
-        if (allRes.items.length < allRes.total) {
-          const statusTotals = await Promise.all(
-            (["completed", "partial", "failed"] as const).map((status) =>
-              listAnalyses(
-                { page: 1, page_size: 1, status },
-                controller.signal,
-              ),
-            ),
-          );
-          if (controller.signal.aborted) {
-            return;
-          }
-          [completedCount, partialCount, failedCount] = statusTotals.map(
-            (result) => result.total,
-          );
-        }
-
+        if (controller.signal.aborted) return;
+        const [completedCount, partialCount, failedCount] = await Promise.all(
+          (["completed", "partial", "failed"] as const).map(async (status) =>
+            complete
+              ? items.filter((item) => item.status === status).length
+              : (
+                  await listAnalyses(
+                    { page: 1, page_size: 1, status },
+                    controller.signal,
+                  )
+                ).total,
+          ),
+        );
+        if (controller.signal.aborted) return;
+        setStart(0);
         setData({
-          total: allRes.total,
-          text: textRes.total,
-          imageTotal: imageRes.total + memeRes.total + screenshotRes.total,
-          imageOnly: imageRes.total,
-          meme: memeRes.total,
-          screenshot: screenshotRes.total,
-          video: videoRes.total,
-          url: urlRes.total,
-          recent: allRes.items.slice(0, 6),
-          sampleCount: allRes.items.length,
+          total,
+          text,
+          url,
+          imageOnly,
+          meme,
+          screenshot,
+          video,
+          imageTotal: imageOnly + meme + screenshot,
+          recent: items.slice(0, 6),
+          sampleCount: items.length,
           completedCount,
           partialCount,
           failedCount,
-          activityBuckets: buildActivityBuckets(allRes.items),
+          activityBuckets: buildActivityBuckets(items),
           classificationCounts,
         });
         setLoading(false);
@@ -359,23 +325,16 @@ export function OverviewDashboardFeature() {
             id: "video",
             label: "Video",
             count: data.video,
-            tone: "cobalt",
+            tone: "amber",
           },
           {
             id: "url",
             label: "URL",
             count: data.url,
-            tone: "sky",
+            tone: "emerald",
           },
         ]
       : [];
-
-  const contentTypeDonut: DonutSegment[] = contentTypeBars.map((bar) => ({
-    id: bar.id,
-    label: bar.label,
-    count: bar.count,
-    tone: bar.tone,
-  }));
 
   const classificationBars: DistributionBarItem[] =
     data && data.classificationCounts && data.total > 0
@@ -417,216 +376,49 @@ export function OverviewDashboardFeature() {
         ]
       : [];
 
-  const apiStatus: StatStatus =
-    connectionState === "online"
-      ? "ok"
-      : connectionState === "degraded"
-        ? "warn"
-        : connectionState === "checking"
-          ? "neutral"
-          : "error";
-
-  const dbConnected = readiness?.checks.database === "connected";
-  const modelsRegistered = readiness?.models_registered ?? 0;
-  const registeredRoles = readiness?.registered_roles;
-  const registryLoaded = readiness?.checks.model_registry === "loaded";
-  const hasNlpRole =
-    registeredRoles !== undefined
-      ? registeredRoles.some((role) => role.startsWith("nlp_"))
-      : modelsRegistered > 0;
-  const hasVisionManipulation =
-    registeredRoles !== undefined
-      ? registeredRoles.includes("vision_manipulation")
-      : modelsRegistered >= 2;
-  const hasVisionDeepfake =
-    registeredRoles !== undefined
-      ? registeredRoles.includes("vision_deepfake")
-      : false;
-  const hasAnyVisionClassifier = hasVisionManipulation || hasVisionDeepfake;
-
-  const moduleReadinessRows: Array<{
-    name: string;
-    detail: string;
-    badge: string;
-    variant: BadgeVariant;
-  }> =
-    connectionState === "offline"
-      ? [
-          {
-            name: "NLP classification",
-            detail: "Backend unreachable",
-            badge: "Unavailable",
-            variant: "danger",
-          },
-          {
-            name: "Vision classification",
-            detail: "Backend unreachable",
-            badge: "Unavailable",
-            variant: "danger",
-          },
-          {
-            name: "OCR extraction",
-            detail: "Backend unreachable",
-            badge: "Unavailable",
-            variant: "danger",
-          },
-          {
-            name: "Geolocation",
-            detail: "Backend unreachable",
-            badge: "Unavailable",
-            variant: "danger",
-          },
-          {
-            name: "Score fusion",
-            detail: "Backend unreachable",
-            badge: "Unavailable",
-            variant: "danger",
-          },
-        ]
-      : !registryLoaded
-        ? [
-            {
-              name: "NLP classification",
-              detail: "Model registry not found",
-              badge: "Model unavailable",
-              variant: "neutral",
-            },
-            {
-              name: "Vision classification",
-              detail: "Model registry not found",
-              badge: "Model unavailable",
-              variant: "neutral",
-            },
-            {
-              name: "OCR extraction",
-              detail: "Baseline OCR",
-              badge: "Baseline",
-              variant: "warning",
-            },
-            {
-              name: "Geolocation",
-              detail: "Active",
-              badge: "Active",
-              variant: "success",
-            },
-            {
-              name: "Score fusion",
-              detail: "Active",
-              badge: "Active",
-              variant: "success",
-            },
-          ]
-        : modelsRegistered === 0
-          ? [
-              {
-                name: "NLP classification",
-                detail: "No trained model loaded",
-                badge: "Model unavailable",
-                variant: "neutral",
-              },
-              {
-                name: "Vision classification",
-                detail: "Image checks (ELA, EXIF) only",
-                badge: "Model unavailable",
-                variant: "neutral",
-              },
-              {
-                name: "OCR extraction",
-                detail: "Baseline OCR",
-                badge: "Baseline",
-                variant: "warning",
-              },
-              {
-                name: "Geolocation",
-                detail: "Active",
-                badge: "Active",
-                variant: "success",
-              },
-              {
-                name: "Score fusion",
-                detail: "Active",
-                badge: "Active",
-                variant: "success",
-              },
-            ]
-          : [
-              hasNlpRole
-                ? {
-                    name: "NLP classification",
-                    detail: "Trained model loaded",
-                    badge: "Ready",
-                    variant: "success",
-                  }
-                : {
-                    name: "NLP classification",
-                    detail: "No trained model loaded",
-                    badge: "Model unavailable",
-                    variant: "neutral",
-                  },
-              hasVisionManipulation
-                ? {
-                    name: "Vision classification",
-                    detail: "Trained model loaded",
-                    badge: "Ready",
-                    variant: "success",
-                  }
-                : hasAnyVisionClassifier
-                  ? {
-                      name: "Vision classification",
-                      detail: "Deepfake baseline + ELA/EXIF",
-                      badge: "Baseline",
-                      variant: "warning",
-                    }
-                  : {
-                      name: "Vision classification",
-                      detail: "Image checks (ELA, EXIF) only",
-                      badge: "Model unavailable",
-                      variant: "neutral",
-                    },
-              {
-                name: "OCR extraction",
-                detail: "Active",
-                badge: "Active",
-                variant: "success",
-              },
-              {
-                name: "Geolocation",
-                detail: "Active",
-                badge: "Active",
-                variant: "success",
-              },
-              {
-                name: "Score fusion",
-                detail: "Active",
-                badge: "Active",
-                variant: "success",
-              },
-            ];
-
+  const busy = loading || connectionState === "checking";
+  const refresh = () => {
+    telemetry?.refresh();
+    loadDashboard();
+  };
   return (
-    <div className="space-y-8">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <Link
-          to="/analyze"
-          className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white"
-        >
-          <FileText className="h-3.5 w-3.5" aria-hidden="true" />
-          New analysis
-        </Link>
-
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => {
-            telemetry?.refresh();
-            loadDashboard();
-          }}
-          isLoading={loading || connectionState === "checking"}
-          leftIcon={<RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
-        >
-          Refresh
-        </Button>
+    <div className="ws">
+      <div className="aw-intro">
+        <div>
+          <p className="aw-kicker">Overview</p>
+          <h1>
+            Your <em>workspace.</em>
+          </h1>
+          <p className="aw-lede">
+            Start a new check, revisit your reports and see which models are
+            available.
+          </p>
+          <div className="ws-actions">
+            <Link to="/analyze">
+              New analysis
+              <ArrowRight size={18} />
+            </Link>
+            <button disabled={busy} onClick={refresh} aria-label="Refresh">
+              <RefreshCw size={16} className={busy ? "animate-spin" : ""} />
+              {busy ? "Refreshing" : "Refresh"}
+            </button>
+          </div>
+        </div>
+        <img src={computer} alt="" width="900" height="486" />
       </div>
+
+      <nav className="ws-tools ws-panel" aria-label="Analysis tools">
+        {tools.map(({ mode, label, icon: Icon, copy }) => (
+          <Link to={"/analyze?mode=" + mode} key={mode}>
+            <span>
+              <Icon size={21} />
+            </span>
+            <ArrowUpRight size={18} />
+            <strong>{label} analysis</strong>
+            <small>{copy}</small>
+          </Link>
+        ))}
+      </nav>
 
       {error && (
         <ErrorAlert
@@ -635,93 +427,127 @@ export function OverviewDashboardFeature() {
           onRetry={loadDashboard}
         />
       )}
-
-      {loading && !data && (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <CardSkeleton lines={2} />
-          <CardSkeleton lines={2} />
-          <CardSkeleton lines={2} />
-          <CardSkeleton lines={2} />
-        </div>
+      {data && data.total > 0 && (
+        <dl className="ws-counts" aria-label="Analysis totals">
+          {[
+            ["Total analyses", data.total],
+            ["Text analyses", data.text],
+            ["URL analyses", data.url],
+            ["Image analyses", data.imageTotal],
+            ["Video analyses", data.video],
+          ].map(([name, value]) => (
+            <div key={name}>
+              <dt>{name}</dt>
+              <dd>{value}</dd>
+            </div>
+          ))}
+        </dl>
       )}
 
-      {!loading && !error && data && data.total === 0 && (
-        <EmptyState
-          title="No analyses yet"
-          description="Run your first analysis to see statistics here."
-          icon={<Database className="h-5 w-5" aria-hidden="true" />}
-        />
-      )}
-
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <StatCard
-          label="Total analyses"
-          value={data ? String(data.total) : "—"}
-        />
-        <StatCard
-          label="Text analyses"
-          value={data ? String(data.text) : "—"}
-          meta="Claims and articles"
-        />
-        <StatCard
-          label="Image analyses"
-          value={data ? String(data.imageTotal) : "—"}
-          meta="Images, memes, screenshots"
-        />
-        <StatCard
-          label="Video analyses"
-          value={data ? String(data.video) : "—"}
-          meta="Clips up to 300 s"
-        />
+      <div className="ws-row">
+        <section className="ws-panel ws-recent">
+          <header>
+            <h2>Recent analyses</h2>
+            <Link to="/history">
+              All history <ArrowRight size={16} />
+            </Link>
+          </header>
+          {!data ? (
+            loading ? (
+              <LoadingState title="Loading analyses" />
+            ) : (
+              <p className="ws-note">Recent analyses are unavailable.</p>
+            )
+          ) : data.recent.length === 0 ? (
+            <div className="ws-empty">
+              <span>
+                <Files size={29} />
+              </span>
+              <h3>
+                {data.total === 0 ? "No analyses yet" : "No recent activity"}
+              </h3>
+              <p>
+                Your latest reports will appear here after your first check.
+              </p>
+              <Link to="/results">
+                Explore a sample report <ArrowRight size={16} />
+              </Link>
+            </div>
+          ) : (
+            <>
+              <ul>
+                {data.recent.slice(start, start + 3).map((item) => (
+                  <RecentReport key={item.analysis_id} item={item} />
+                ))}
+              </ul>
+              {data.recent.length > 3 && (
+                <div className="ws-pagination">
+                  <span aria-live="polite">
+                    {start + 1}–{Math.min(start + 3, data.recent.length)} of{" "}
+                    {data.recent.length} recent reports
+                  </span>
+                  <button
+                    aria-label="Previous recent reports"
+                    disabled={start === 0}
+                    onClick={() => setStart(0)}
+                  >
+                    <ChevronLeft size={17} />
+                  </button>
+                  <button
+                    aria-label="Next recent reports"
+                    disabled={start + 3 >= data.recent.length}
+                    onClick={() => setStart(3)}
+                  >
+                    <ChevronRight size={17} />
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+        </section>
+        <WorkspaceStatus />
       </div>
 
-      <div className="grid gap-6 lg:grid-cols-2">
-        <Card>
-          <CardHeader>
-            <div>
-              <CardTitle>Analysis activity</CardTitle>
-              <CardDescription>
-                {data && data.total > data.sampleCount
-                  ? `Last 7 days (latest ${data.sampleCount} analyses)`
-                  : "Last 7 days"}
-              </CardDescription>
-            </div>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            {!data || data.activityBuckets.length === 0 ? (
-              <p className="text-xs text-ink-muted">No activity yet.</p>
-            ) : (
-              <>
-                <div className="flex flex-wrap gap-2">
-                  <Badge variant="success">
-                    Completed: {data.completedCount}
-                  </Badge>
-                  <Badge variant="warning">Partial: {data.partialCount}</Badge>
-                  <Badge variant="danger">Failed: {data.failedCount}</Badge>
+      {data && data.total > 0 && (
+        <section className="ws-panel ws-insights">
+          <header>
+            <h2>Analysis activity</h2>
+            <p>All time</p>
+          </header>
+          <div className="ws-activity">
+            <dl>
+              {Object.entries({
+                Completed: data.completedCount,
+                Partial: data.partialCount,
+                Failed: data.failedCount,
+              }).map(([label, n]) => (
+                <div key={label}>
+                  <dt>{label}</dt>
+                  <dd>
+                    {n} {n === 1 ? "run" : "runs"}
+                  </dd>
                 </div>
-                <ActivityTimelineChart
-                  buckets={data.activityBuckets}
-                  ariaLabel="7-day analysis activity"
-                />
-              </>
-            )}
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader>
+              ))}
+            </dl>
             <div>
-              <CardTitle>Content types</CardTitle>
-              <CardDescription>By input type.</CardDescription>
+              <p className="ws-note">
+                Seven days ending with the latest analysis (UTC)
+                {data.total > data.sampleCount
+                  ? ` · Based on the latest ${data.sampleCount} records`
+                  : ""}
+              </p>
+              <ActivityTimelineChart
+                buckets={data.activityBuckets}
+                ariaLabel="7-day analysis activity"
+              />
             </div>
-          </CardHeader>
-          <CardContent>
-            {!data || data.total === 0 ? (
-              <p className="text-xs text-ink-muted">No data yet.</p>
-            ) : (
-              <div className="grid gap-5 sm:grid-cols-[auto_1fr] sm:items-center">
+          </div>
+          <div className="ws-breakdowns">
+            <div>
+              <h3>Content types</h3>
+              <div className="ws-distribution">
                 <DonutChart
-                  segments={contentTypeDonut}
+                  segments={contentTypeBars}
                   total={data.total}
                   ariaLabel="Content type distribution"
                 />
@@ -731,193 +557,62 @@ export function OverviewDashboardFeature() {
                   ariaLabel="Content type breakdown"
                 />
               </div>
-            )}
-          </CardContent>
-        </Card>
-      </div>
-
-      <div className="grid gap-6 lg:grid-cols-2">
-        <Card>
-          <CardHeader>
+            </div>
             <div>
-              <CardTitle>Risk levels</CardTitle>
-              <CardDescription>
-                Assessment results across all analyses.
-              </CardDescription>
+              <h3>Risk levels</h3>
+              {data.classificationCounts ? (
+                <DistributionBarList
+                  items={classificationBars}
+                  total={data.total}
+                  ariaLabel="Classification distribution"
+                />
+              ) : (
+                <p className="ws-note">Breakdown unavailable.</p>
+              )}
             </div>
-          </CardHeader>
-          <CardContent>
-            {!data || data.total === 0 || !data.classificationCounts ? (
-              <p className="text-xs text-ink-muted">
-                {data && data.total > 0
-                  ? "Breakdown unavailable."
-                  : "No scored analyses yet."}
-              </p>
-            ) : (
-              <DistributionBarList
-                items={classificationBars}
-                total={data.total}
-                ariaLabel="Classification distribution"
-              />
-            )}
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader>
-            <div>
-              <CardTitle>Model status</CardTitle>
-              <CardDescription>
-                Backend and module availability.
-              </CardDescription>
-            </div>
-          </CardHeader>
-          <CardContent className="space-y-4 text-xs">
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between border-b border-border-subtle pb-2">
-                <span className="text-ink-secondary">API server</span>
-                <span className="inline-flex items-center gap-1.5 font-medium text-ink">
-                  <span
-                    className={`h-2 w-2 rounded-full ${
-                      apiStatus === "ok"
-                        ? "bg-emerald-600 dark:bg-emerald-400"
-                        : apiStatus === "warn"
-                          ? "bg-amber-600 dark:bg-amber-400"
-                          : apiStatus === "error"
-                            ? "bg-rose-600 dark:bg-rose-400"
-                            : "bg-ink-muted"
-                    }`}
-                    aria-hidden="true"
-                  />
-                  {health
-                    ? `Connected (v${health.version} · ${health.environment})`
-                    : connectionState === "checking"
-                      ? "Checking"
-                      : "Offline"}
-                </span>
-              </div>
-
-              <div className="flex items-center justify-between border-b border-border-subtle pb-2">
-                <span className="text-ink-secondary">Database</span>
-                <span className="tabular-nums font-mono font-medium text-ink">
-                  {dbConnected
-                    ? `Connected (${formatLatency(readiness?.checks.database_latency_ms)})`
-                    : "Unavailable"}
-                </span>
-              </div>
-
-              <div className="flex items-center justify-between border-b border-border-subtle pb-2">
-                <span className="text-ink-secondary">Registered models</span>
-                <span className="font-mono font-medium text-ink">
-                  {registryLoaded
-                    ? `${modelsRegistered} registered`
-                    : "Registry missing"}
-                </span>
-              </div>
-            </div>
-
-            <ul className="space-y-2">
-              {moduleReadinessRows.map((row) => (
-                <li
-                  key={row.name}
-                  className="flex items-center justify-between gap-2"
-                >
-                  <div className="min-w-0">
-                    <p className="font-medium text-ink">{row.name}</p>
-                    <p className="truncate text-[11px] text-ink-muted">
-                      {row.detail}
-                    </p>
-                  </div>
-                  <Badge variant={row.variant} className="shrink-0">
-                    {row.badge}
-                  </Badge>
-                </li>
-              ))}
-            </ul>
-          </CardContent>
-        </Card>
-      </div>
-
-      <Card padding="none">
-        <div className="flex items-center justify-between border-b border-border-subtle px-5 py-4">
-          <div>
-            <h3 className="text-sm font-semibold text-ink">Recent analyses</h3>
-            <p className="text-xs text-ink-muted">
-              Latest completed and partial runs.
-            </p>
           </div>
-          <Link
-            to="/history"
-            className="inline-flex items-center gap-1 text-xs font-medium text-accent hover:text-accent-hover hover:underline"
-          >
-            All history
-            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+        </section>
+      )}
+      {data && data.total === 0 && (
+        <div className="ws-foot">
+          <span>
+            <ChartColumn size={17} /> <span>Total analyses</span> <b>0</b>
+          </span>
+          <Link to="/about">
+            How analysis works <ArrowUpRight size={15} />
           </Link>
         </div>
-
-        {!data || data.recent.length === 0 ? (
-          <div className="p-5">
-            <EmptyState
-              title="No recent activity"
-              description="Submit text, an image, or a video to get started."
-            />
-          </div>
-        ) : (
-          <ul className="divide-y divide-border-subtle">
-            {data.recent.map((item) => {
-              const itemCredibility =
-                item.overall_risk_score !== null
-                  ? Math.max(0, Math.min(1, 1 - item.overall_risk_score))
-                  : null;
-              return (
-                <li
-                  key={item.analysis_id}
-                  className="flex flex-col gap-2 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between"
-                >
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Badge variant="outline" className="capitalize">
-                        {item.input_type}
-                      </Badge>
-                      <Badge variant="outline" className="capitalize">
-                        {item.status}
-                      </Badge>
-                      <RiskTierBadge tier={item.risk_tier} />
-                      <span className="font-mono text-[11px] text-ink-muted">
-                        {formatTimestamp(item.created_at)}
-                      </span>
-                    </div>
-                    <Link
-                      to={`/results/${encodeURIComponent(item.analysis_id)}`}
-                      className="block truncate text-sm font-medium text-ink hover:text-accent"
-                    >
-                      {item.title_or_snippet || item.analysis_id}
-                    </Link>
-                  </div>
-
-                  <div className="flex shrink-0 items-center gap-4 font-mono text-xs tabular-nums text-ink-muted">
-                    <span>
-                      Credibility{" "}
-                      {itemCredibility !== null
-                        ? formatScorePercent(itemCredibility)
-                        : "Unavailable"}
-                    </span>
-                    <span>
-                      Risk {formatScorePercent(item.overall_risk_score)}
-                    </span>
-                    <Link
-                      to={`/results/${encodeURIComponent(item.analysis_id)}`}
-                      className="font-sans font-medium text-accent hover:text-accent-hover hover:underline"
-                    >
-                      Open
-                    </Link>
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </Card>
+      )}
     </div>
+  );
+}
+
+function RecentReport({ item }: { item: AnalysisHistoryItem }) {
+  const score = item.overall_risk_score;
+  return (
+    <li>
+      <Link
+        className="ws-report"
+        to={"/results/" + encodeURIComponent(item.analysis_id)}
+      >
+        <span className="ws-meta">
+          <b>{item.input_type}</b>
+          <span>{item.status}</span>
+          <time dateTime={item.created_at}>
+            {formatTimestamp(item.created_at)}
+          </time>
+        </span>
+        <strong>{item.title_or_snippet || item.analysis_id}</strong>
+        <span className="ws-meta">
+          <RiskTierBadge tier={item.risk_tier} />
+          <span>
+            Credibility{" "}
+            {score === null ? "Unavailable" : formatScorePercent(1 - score)}
+          </span>
+          <span>Risk {formatScorePercent(score)}</span>
+        </span>
+        <ChevronRight size={17} />
+      </Link>
+    </li>
   );
 }

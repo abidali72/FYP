@@ -50,7 +50,6 @@ scripts/tune_*.py
 scripts/train_*.py
 scripts/colab_*.py
 scripts/download_nli_model.py
-scripts/create_workspace_account.py
 
 # Model binaries are delivered at startup with checksum verification.
 model_artifacts/**/*.pt

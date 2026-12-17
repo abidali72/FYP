@@ -23,6 +23,7 @@ from ai.nlp.datasets.splits import remove_cross_split_duplicates
 from ai.nlp.preprocessing.text import count_alphabetic_tokens, normalize_text
 
 LIAR_DATASET_URL = "https://www.cs.ucsb.edu/~william/data/liar_dataset.zip"
+LIAR_MIRROR_BASE_URL = "https://raw.githubusercontent.com/tfs4/liar_dataset/master"
 
 _DATELINE_RE = re.compile(
     r"^\s*(?:[A-Z][A-Za-z0-9.,'/\s-]{1,50})?"
@@ -80,7 +81,7 @@ def clean_news_boilerplate(text: str, *, title: str | None = None, max_chars: in
 
 
 def ensure_liar_raw(liar_dir: Path) -> Path:
-    """Ensure LIAR train/valid/test TSV files exist, downloading from UCSB if absent."""
+    """Ensure LIAR train/valid/test TSV files exist, downloading from UCSB or mirror if absent."""
     expected = ("train.tsv", "valid.tsv", "test.tsv")
     if all((liar_dir / name).is_file() for name in expected):
         return liar_dir
@@ -94,13 +95,30 @@ def ensure_liar_raw(liar_dir: Path) -> Path:
             "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
         )
     }
-    resp = httpx.get(LIAR_DATASET_URL, headers=headers, follow_redirects=True, timeout=30.0)
-    resp.raise_for_status()
-    with zipfile.ZipFile(io.BytesIO(resp.content)) as zf:
-        for member in zf.namelist():
-            base = Path(member).name
-            if base in (*expected, "README"):
-                (liar_dir / base).write_bytes(zf.read(member))
+    try:
+        resp = httpx.get(LIAR_DATASET_URL, headers=headers, follow_redirects=True, timeout=30.0)
+        resp.raise_for_status()
+        with zipfile.ZipFile(io.BytesIO(resp.content)) as zf:
+            for member in zf.namelist():
+                base = Path(member).name
+                if base in (*expected, "README"):
+                    (liar_dir / base).write_bytes(zf.read(member))
+        if all((liar_dir / name).is_file() for name in expected):
+            return liar_dir
+    except (httpx.HTTPError, zipfile.BadZipFile):
+        pass
+
+    for name in (*expected, "README"):
+        resp = httpx.get(
+            f"{LIAR_MIRROR_BASE_URL}/{name}",
+            headers=headers,
+            follow_redirects=True,
+            timeout=30.0,
+        )
+        if name == "README" and resp.status_code == 404:
+            continue
+        resp.raise_for_status()
+        (liar_dir / name).write_bytes(resp.content)
     return liar_dir
 
 

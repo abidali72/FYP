@@ -3,15 +3,15 @@ import axios, {
   AxiosHeaders,
   type InternalAxiosRequestConfig,
 } from "axios";
-import { getSelectedWorkspace } from "./workspaceSelection";
+import { getSelectedWorkspace, selectWorkspace } from "./workspaceSelection";
 
 export const API_TIMEOUTS = {
   DEFAULT: 30_000,
   HEALTH: 10_000,
-  TEXT_ANALYSIS: 95_000,
-  IMAGE_ANALYSIS: 125_000,
-  VIDEO_ANALYSIS: 190_000,
-  URL_ANALYSIS: 125_000,
+  TEXT_ANALYSIS: 270_000,
+  IMAGE_ANALYSIS: 270_000,
+  VIDEO_ANALYSIS: 370_000,
+  URL_ANALYSIS: 270_000,
 } as const;
 
 export function resolveApiBaseUrl(rawUrl?: string): string {
@@ -109,32 +109,60 @@ httpClient.interceptors.request.use((config: InternalAxiosRequestConfig) => {
   return config;
 });
 
-httpClient.interceptors.response.use((response) => {
-  const responseType = response.config.responseType;
-  if ((!responseType || responseType === "json") && response.status !== 204) {
-    const contentType = String(
-      response.headers?.["content-type"] ?? "",
-    ).toLowerCase();
-    if (
-      contentType.includes("text/html") ||
-      typeof response.data !== "object" ||
-      response.data === null
-    ) {
-      return Promise.reject(
-        new AxiosError(
-          "Backend API returned non-JSON response (service unreachable).",
-          "ERR_BAD_RESPONSE",
-          response.config,
-          response.request,
-          {
-            ...response,
-            status: 503,
-            statusText: "Service Unavailable",
-            data: "Backend API returned non-JSON response.",
-          },
-        ),
-      );
+httpClient.interceptors.response.use(
+  (response) => {
+    const responseType = response.config.responseType;
+    if ((!responseType || responseType === "json") && response.status !== 204) {
+      const contentType = String(
+        response.headers?.["content-type"] ?? "",
+      ).toLowerCase();
+      if (
+        contentType.includes("text/html") ||
+        typeof response.data !== "object" ||
+        response.data === null
+      ) {
+        return Promise.reject(
+          new AxiosError(
+            "Backend API returned non-JSON response (service unreachable).",
+            "ERR_BAD_RESPONSE",
+            response.config,
+            response.request,
+            {
+              ...response,
+              status: 503,
+              statusText: "Service Unavailable",
+              data: "Backend API returned non-JSON response.",
+            },
+          ),
+        );
+      }
     }
-  }
-  return response;
-});
+    return response;
+  },
+  (error: unknown) => {
+    if (
+      axios.isAxiosError(error) &&
+      error.response?.status === 401 &&
+      error.config
+    ) {
+      const cfg = error.config as InternalAxiosRequestConfig & {
+        _retriedWithoutWorkspace?: boolean;
+      };
+      const headers = AxiosHeaders.from(cfg.headers);
+      const isScopedAnalysisRoute =
+        cfg.url?.startsWith("/analyze/") || cfg.url?.startsWith("/analyses");
+      if (
+        !cfg._retriedWithoutWorkspace &&
+        isScopedAnalysisRoute &&
+        headers.has("X-Workspace-ID")
+      ) {
+        selectWorkspace(null);
+        headers.delete("X-Workspace-ID");
+        cfg.headers = headers;
+        cfg._retriedWithoutWorkspace = true;
+        return httpClient.request(cfg);
+      }
+    }
+    return Promise.reject(error);
+  },
+);

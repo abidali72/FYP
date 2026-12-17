@@ -245,11 +245,7 @@ describe("Application workflows and pages", () => {
       </AppProviders>,
     );
 
-    const tabs = await screen.findByRole(
-      "tablist",
-      { name: "Analysis type" },
-      { timeout: 4_000 },
-    );
+    const tabs = await screen.findByRole("tablist", { name: "Analysis type" });
     const textTab = within(tabs).getByRole("tab", { name: "Text" });
     expect(textTab).toHaveAttribute("aria-selected", "true");
 
@@ -283,8 +279,32 @@ describe("Application workflows and pages", () => {
       screen.getByRole("textbox", { name: "Claim or article text" }),
     ).toHaveValue(draft);
     expect(
-      screen.getByRole("heading", { name: "What would you like to analyze?" }),
+      screen.getByRole("heading", { name: "Analyze content." }),
     ).toBeVisible();
+  });
+
+  it("lets analysts try an example, edit options and clear the draft without submitting", async () => {
+    const verify = vi.spyOn(analysisService, "verifyFact");
+    render(
+      <AppProviders>
+        <MemoryRouter initialEntries={["/analyze?mode=text"]}>
+          <AppRoutes />
+        </MemoryRouter>
+      </AppProviders>,
+    );
+    const input = await screen.findByLabelText("Claim or article text");
+    fireEvent.click(screen.getByRole("button", { name: "Try an example" }));
+    expect(input).toHaveValue("Islamabad is the capital of Pakistan.");
+    expect(input).toHaveFocus();
+    expect(screen.getByText("Claim verification")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Options" }));
+    const context = screen.getByLabelText("Source context (optional)");
+    expect(context).toHaveFocus();
+    fireEvent.change(context, { target: { value: "Source name" } });
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    expect(input).toHaveValue("");
+    expect(context).toHaveValue("");
+    expect(verify).not.toHaveBeenCalled();
   });
 
   it("validates minimum length and submits valid text on Text Analysis page", async () => {
@@ -309,11 +329,7 @@ describe("Application workflows and pages", () => {
       </AppProviders>,
     );
 
-    const textarea = await screen.findByLabelText(
-      "Claim or article text",
-      undefined,
-      { timeout: 3_000 },
-    );
+    const textarea = await screen.findByLabelText("Claim or article text");
     fireEvent.change(textarea, { target: { value: "Too short" } });
     expect(screen.getByText(/9 \/ 5,000 characters/i)).toBeInTheDocument();
 
@@ -444,6 +460,35 @@ describe("Application workflows and pages", () => {
     });
   });
 
+  it("keeps the interactive sample separate from saved reports when history is empty", async () => {
+    const getAnalysis = vi.spyOn(analysisService, "getAnalysis");
+    render(
+      <AppProviders>
+        <MemoryRouter initialEntries={["/results"]}>
+          <AppRoutes />
+        </MemoryRouter>
+      </AppProviders>,
+    );
+    const sample = within(
+      await screen.findByRole("region", { name: "Sample report" }),
+    );
+    expect(sample.getByText("Credibility score")).toBeInTheDocument();
+    fireEvent.click(sample.getByRole("button", { name: "Evidence" }));
+    expect(sample.getByText("Transit office bulletin")).toBeInTheDocument();
+    fireEvent.click(sample.getByRole("button", { name: "Scoring" }));
+    expect(
+      sample.getByRole("meter", { name: "Combined risk score" }),
+    ).toHaveAttribute("aria-valuenow", "42");
+    expect(screen.getByRole("link", { name: "New analysis" })).toHaveAttribute(
+      "href",
+      "/analyze",
+    );
+    expect(
+      screen.queryByRole("button", { name: /Delete report/i }),
+    ).not.toBeInTheDocument();
+    expect(getAnalysis).not.toHaveBeenCalled();
+  });
+
   it("renders full Analysis Results distinguishing trained models, baselines, and unloaded models", async () => {
     vi.spyOn(analysisService, "getAnalysis").mockResolvedValue(
       buildSampleResponse(),
@@ -464,6 +509,11 @@ describe("Application workflows and pages", () => {
     });
 
     expect(screen.getByText("Suspicious")).toBeInTheDocument();
+    expect(screen.queryByText("Sample report")).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Modules" })).toHaveAttribute(
+      "href",
+      "#report-modules",
+    );
     expect(screen.getByText("26.0%")).toBeInTheDocument();
     expect(screen.getByText("Trained model")).toBeInTheDocument();
     expect(screen.getAllByText("Model not loaded").length).toBeGreaterThan(0);
@@ -551,6 +601,7 @@ describe("Application workflows and pages", () => {
       expect(listSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
     });
 
+    fireEvent.click(screen.getByRole("button", { name: /More/i }));
     fireEvent.click(screen.getByRole("link", { name: /About/i }));
     expect(await screen.findByText("Pipeline modules")).toBeInTheDocument();
     expect(screen.getByText("Known limitations")).toBeInTheDocument();
@@ -1353,9 +1404,109 @@ describe("Application workflows and pages", () => {
     expect(
       await screen.findByText("Detected event clusters (1)"),
     ).toBeInTheDocument();
+    expect(
+      screen.getByRole("region", { name: "Event cluster relationship graph" }),
+    ).toBeInTheDocument();
     expect(screen.getAllByText("Event #1").length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText("Coherence 93.0%")).toBeInTheDocument();
     expect(screen.getByText("BERT 95.0%")).toBeInTheDocument();
     expect(screen.getByText("2023-05-05")).toBeInTheDocument();
+  });
+
+  it("routes long standalone questions to claim/question verification with grounded display", async () => {
+    const verifySpy = vi
+      .spyOn(analysisService, "verifyFact")
+      .mockResolvedValue({
+        schema_version: SCHEMA_VERSION,
+        claim:
+          "Who is currently serving as the governor of the State Bank of Pakistan in Karachi this year?",
+        proof_markdown: "# Question Investigation Report",
+        geolocation: null,
+        verification: {
+          schema_version: SCHEMA_VERSION,
+          status: "completed",
+          status_reason: null,
+          processing_ms: 120,
+          overall_verdict: "unverified",
+          grounded_summary:
+            'Direct answer from retrieved sources ([E1], Wikipedia): "Jameel Ahmad is the Governor of the State Bank of Pakistan."',
+          fact_check: {
+            status: "unavailable",
+            status_reason: null,
+            queries_searched: [],
+            matches: [],
+          },
+          claimbuster: {
+            status: "unavailable",
+            status_reason: null,
+            max_score: null,
+            mean_score: null,
+            top_claims: [],
+          },
+          news_coverage: {
+            status: "available",
+            status_reason: null,
+            query: "governor State Bank Pakistan Karachi",
+            total_results: 0,
+            articles: [],
+          },
+          evidence_passages: [
+            {
+              id: "E1",
+              source_type: "wikipedia",
+              provider: "Wikipedia",
+              title: "Governor of the State Bank of Pakistan",
+              snippet:
+                "Jameel Ahmad is the Governor of the State Bank of Pakistan.",
+              url: "https://en.wikipedia.org/wiki/State_Bank_of_Pakistan",
+              publisher: "Wikipedia",
+              published_at: null,
+              relevance_score: 0.91,
+              semantic_score: 0.88,
+              stance: "related",
+              matched_claim_index: 0,
+              event_cluster: null,
+              rating: null,
+            },
+          ],
+          claims: [
+            {
+              claim_text:
+                "Who is currently serving as the governor of the State Bank of Pakistan in Karachi this year?",
+              check_worthiness: 0.58,
+              status: "unverified",
+              supporting_count: 0,
+              contradicting_count: 0,
+              related_count: 1,
+              evidence_ids: ["E1"],
+              rationale:
+                'Answered from retrieved reference coverage ([E1]): "Jameel Ahmad is the Governor of the State Bank of Pakistan."',
+            },
+          ],
+          event_clusters: [],
+        },
+      });
+
+    render(
+      <AppProviders>
+        <MemoryRouter initialEntries={["/analyze/text"]}>
+          <AppRoutes />
+        </MemoryRouter>
+      </AppProviders>,
+    );
+
+    const textarea = await screen.findByLabelText("Claim or article text");
+    fireEvent.change(textarea, {
+      target: {
+        value:
+          "Who is currently serving as the governor of the State Bank of Pakistan in Karachi this year?",
+      },
+    });
+    expect(screen.getByText("Question & evidence answer")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Analyze text/i }));
+
+    expect(await screen.findByText("Question report")).toBeInTheDocument();
+    expect(screen.getByText("Reference answer")).toBeInTheDocument();
+    expect(verifySpy).toHaveBeenCalledTimes(1);
   });
 });

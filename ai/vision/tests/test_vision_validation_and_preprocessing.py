@@ -34,7 +34,9 @@ def test_validate_image_accepts_jpeg_png_and_webp(tmp_path: Path) -> None:
         assert rgb.dtype == np.uint8
 
 
-def test_validate_image_rejects_signature_mismatch_oversize_and_corrupt(tmp_path: Path) -> None:
+def test_validate_image_rejects_signature_mismatch_oversize_and_corrupt(
+    tmp_path: Path,
+) -> None:
     """Validation rejects disguised PNG-as-JPEG, oversized, unsupported, and corrupt bytes."""
     png_as_jpg = make_synthetic_image(tmp_path / "disguised.jpg", fmt="PNG")
     with pytest.raises(SignatureMismatchError):

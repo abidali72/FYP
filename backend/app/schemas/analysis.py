@@ -55,6 +55,7 @@ class FactVerifyResponse(ContractBaseModel):
     verification: EvidenceVerificationResult
     proof_markdown: str
     geolocation: GeolocationResult | None = None
+    analysis: AnalysisResponse | None = None
 
 
 __all__ = [

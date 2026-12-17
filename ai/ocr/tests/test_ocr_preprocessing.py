@@ -150,3 +150,61 @@ def test_video_probe_streaming_extraction_and_caps(
     corrupt_vid.write_bytes(b"\x00\x00\x00\x18ftypisom" + b"\xff" * 64)
     with pytest.raises(OCRCorruptMediaError):
         validate_and_probe_ocr_video(corrupt_vid, declared_mime_type="video/mp4")
+
+
+def test_small_glyph_roi_upscaling_deskew_and_inverse_coordinate_mapping() -> None:
+    """Wide sparse images upscale small glyphs without false low-contrast and invert deskew."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    canvas = Image.new("RGB", (900, 320), (244, 244, 244))
+    draw = ImageDraw.Draw(canvas)
+    font = ImageFont.load_default()
+    draw.text((36, 32), "State Bank cuts policy rate by 100 bps", fill=(24, 24, 24), font=font)
+    draw.text((36, 96), "Karachi banking desks report steady yield", fill=(24, 24, 24), font=font)
+
+    wide_rgb = np.asarray(canvas, dtype=np.uint8)
+    wide_out = preprocess_frame_for_ocr(wide_rgb, input_type=InputType.IMAGE)
+    assert wide_out.scale_x > 1.5
+    assert wide_out.quality.is_low_contrast is False
+    assert "low_image_contrast" not in wide_out.warnings
+    assert wide_out.offset_x > 0.0 or wide_out.offset_y > 0.0
+
+    mapped_roi = map_box_to_original_coords(
+        10.0,
+        10.0,
+        120.0,
+        40.0,
+        scale_x=wide_out.scale_x,
+        scale_y=wide_out.scale_y,
+        original_width=wide_out.original_width,
+        original_height=wide_out.original_height,
+        offset_x=wide_out.offset_x,
+        offset_y=wide_out.offset_y,
+    )
+    assert mapped_roi is not None
+    assert mapped_roi.x_min >= wide_out.offset_x
+    assert mapped_roi.x_max <= 900.0 and mapped_roi.y_max <= 320.0
+
+    # Slightly rotated text should trigger line-level deskew and valid inverse projection.
+    tilted_pil = canvas.rotate(2.8, resample=Image.Resampling.BICUBIC, fillcolor=(244, 244, 244))
+    tilted_rgb = np.asarray(tilted_pil, dtype=np.uint8)
+    tilted_out = preprocess_frame_for_ocr(tilted_rgb, input_type=InputType.IMAGE)
+    assert abs(tilted_out.deskew_angle_deg) >= 0.8
+    mapped_rot = map_box_to_original_coords(
+        40.0,
+        40.0,
+        300.0,
+        90.0,
+        scale_x=tilted_out.scale_x,
+        scale_y=tilted_out.scale_y,
+        original_width=tilted_out.original_width,
+        original_height=tilted_out.original_height,
+        offset_x=tilted_out.offset_x,
+        offset_y=tilted_out.offset_y,
+        deskew_angle_deg=tilted_out.deskew_angle_deg,
+        processed_width=tilted_out.processed_width,
+        processed_height=tilted_out.processed_height,
+    )
+    assert mapped_rot is not None
+    assert 0.0 <= mapped_rot.x_min < mapped_rot.x_max <= 900.0
+    assert 0.0 <= mapped_rot.y_min < mapped_rot.y_max <= 320.0

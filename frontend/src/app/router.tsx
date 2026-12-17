@@ -1,8 +1,21 @@
-import { Suspense, lazy, type ComponentType } from "react";
-import { Navigate, Route, Routes } from "react-router-dom";
+import {
+  Suspense,
+  lazy,
+  useLayoutEffect,
+  useRef,
+  type ComponentType,
+} from "react";
+import {
+  Navigate,
+  Route,
+  Routes,
+  useLocation,
+  useNavigationType,
+} from "react-router-dom";
 import { LoadingState } from "../components/ui";
 import { DashboardLayout } from "../layouts";
 import { NotFoundPage } from "../pages/NotFoundPage";
+import { LandingPage } from "../pages/LandingPage";
 import { OverviewDashboardPage } from "../pages/OverviewDashboardPage";
 
 function lazyPage<
@@ -62,11 +75,22 @@ function RouteElement({ component: Component }: { component: ComponentType }) {
 }
 
 export function AppRoutes() {
+  const { pathname, hash } = useLocation();
+  const navigation = useNavigationType();
+  const previousPath = useRef(pathname);
+  useLayoutEffect(() => {
+    // Leave history traversal, section links and query-only tab changes alone.
+    if (previousPath.current !== pathname && navigation !== "POP" && !hash) {
+      window.scrollTo(0, 0);
+    }
+    previousPath.current = pathname;
+  }, [pathname, hash, navigation]);
+
   return (
     <Routes>
+      <Route path="/" element={<LandingPage />} />
       <Route element={<DashboardLayout />}>
-        <Route path="/" element={<OverviewDashboardPage />} />
-        <Route path="/workspace" element={<Navigate to="/" replace />} />
+        <Route path="/workspace" element={<OverviewDashboardPage />} />
         <Route path="/verify" element={<Navigate to="/analyze" replace />} />
         <Route
           path="/analyze"

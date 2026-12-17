@@ -1,0 +1,42 @@
+{
+  "model_id": "efficientnet-b0-manipulation-v2-gpu",
+  "version": "2.0.0",
+  "task": "manipulation",
+  "architecture": "torchvision_efficientnet_b0",
+  "base_model": "torchvision/efficientnet_b0",
+  "is_task_finetuned": true,
+  "labels": [
+    "authentic",
+    "manipulated"
+  ],
+  "label_polarity": {
+    "authentic": "authentic",
+    "manipulated": "manipulated"
+  },
+  "synthetic_labels": [],
+  "input_size": 224,
+  "mean": [
+    0.485,
+    0.456,
+    0.406
+  ],
+  "std": [
+    0.229,
+    0.224,
+    0.225
+  ],
+  "temperature": 1.2,
+  "calibrated": true,
+  "is_baseline": false,
+  "training_datasets": [
+    "Tigger-jpeg/ai-generated-images-classifier train split (Apache-2.0)",
+    "yanbax/CIFAKE_autotrain_compatible non-eval train subset (MIT)"
+  ],
+  "license": "BSD-3-Clause (torchvision EfficientNet-B0); Apache-2.0 (Tigger-jpeg) + MIT (CIFAKE)",
+  "source_url": null,
+  "source_revision": null,
+  "created_at": "2026-12-13T15:23:07.946529Z",
+  "metrics_files": [
+    "eval_test.json"
+  ]
+}

@@ -40,7 +40,15 @@ class VisionTrainingConfig(ContractBaseModel):
     learning_rate: float = Field(default=1e-4, gt=0.0)
     weight_decay: float = Field(default=0.01, ge=0.0)
     grad_clip: float = Field(default=1.0, gt=0.0)
+    label_smoothing: float = Field(default=0.0, ge=0.0, le=0.25)
+    lr_scheduler: Literal["none", "cosine"] = "none"
+    warmup_ratio: float = Field(default=0.05, ge=0.0, le=0.3)
+    selection_metric: Literal["macro_f1", "balanced_fpr_f1"] = "macro_f1"
     jpeg_aug_quality_range: tuple[int, int] | None = (50, 95)
+    scale_crop_aug_prob: float = Field(default=0.0, ge=0.0, le=1.0)
+    webp_aug_prob: float = Field(default=0.0, ge=0.0, le=1.0)
+    grayscale_aug_prob: float = Field(default=0.0, ge=0.0, le=1.0)
+    color_jitter_aug_prob: float = Field(default=0.0, ge=0.0, le=1.0)
     seed: int = 42
     class_weighting: bool = True
     early_stopping_patience: int = Field(default=2, ge=1, le=20)

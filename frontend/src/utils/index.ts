@@ -32,6 +32,7 @@ export {
   MIN_IMAGE_DIMENSION_PX,
   MIN_CLAIM_CHARS,
   MIN_CLAIM_WORDS,
+  isQuestionText,
   needsClaimVerification,
   countAlphabeticTokens,
   countWords,

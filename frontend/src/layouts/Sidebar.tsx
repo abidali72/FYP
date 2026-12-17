@@ -21,7 +21,10 @@ function SidebarNavContent({
 }) {
   return (
     <div className="flex h-full flex-col">
-      <div
+      <NavLink
+        to="/"
+        aria-label="sentilliQ home"
+        onClick={onNavigate}
         className={cn(
           "flex items-center gap-3 border-b border-border-subtle px-4 py-4",
           collapsed && "justify-center px-2",
@@ -35,7 +38,7 @@ function SidebarNavContent({
             </h1>
           </div>
         )}
-      </div>
+      </NavLink>
 
       <nav
         aria-label="Primary navigation"

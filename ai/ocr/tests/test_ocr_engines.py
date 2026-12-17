@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from ai.ocr.config import OCRConfig
-from ai.ocr.engines.base import OCRConfigurationError, OCRModelUnavailableError
+from ai.ocr.engines.base import OCRConfigurationError, OCRModelUnavailableError, RawTextBox
 from ai.ocr.engines.easyocr_engine import (
     EasyOCREngine,
     polygon_to_axis_aligned_bounds,
@@ -76,3 +76,40 @@ def test_easyocr_engine_wraps_reader_and_reports_missing_offline_weights(tmp_pat
     real_cfg = OCRConfig(languages=("en",), model_storage_dir=empty_dir, download_enabled=False)
     with pytest.raises(OCRModelUnavailableError, match="download_enabled=False"):
         EasyOCREngine(real_cfg)
+
+
+def test_easyocr_engine_refines_wide_low_confidence_boxes_and_skips_chrome(
+    tmp_path: Path,
+) -> None:
+    """Wide low-conf boxes split on ink gaps while chrome boxes stay intact."""
+
+    class _SplittingReader(FakeEasyOCRReader):
+        def recognize(self, image, horizontal_list=None, free_list=None):
+            del image, free_list
+            assert horizontal_list is not None and len(horizontal_list) >= 2
+            return [
+                ([[0, 0], [45, 0], [45, 24], [0, 24]], "State", 0.94),
+                ([[52, 0], [95, 0], [95, 24], [52, 24]], "Bank", 0.91),
+                ([[104, 0], [148, 0], [148, 24], [104, 24]], "cuts", 0.93),
+            ]
+
+    cfg = OCRConfig(languages=("en",), model_storage_dir=tmp_path, download_enabled=False)
+    engine = EasyOCREngine(cfg, reader_factory=lambda langs, **kw: _SplittingReader([]))
+
+    # Build a synthetic image with three separated dark word blocks inside the low-conf box.
+    canvas = np.full((60, 220, 3), 244, dtype=np.uint8)
+    canvas[15:39, 14:46] = 30
+    canvas[15:39, 64:98] = 30
+    canvas[15:39, 118:160] = 30
+
+    phrase = RawTextBox("State Bankcuts", 0.48, 10.0, 12.0, 170.0, 42.0)
+    chrome = RawTextBox("Retwveets 480 Subocribe", 0.55, 10.0, 12.0, 170.0, 42.0)
+
+    refined = engine.refine_low_confidence_boxes(
+        canvas,
+        [phrase, chrome],
+        min_confidence=0.65,
+        skip_fn=lambda b: "Subocribe" in b.text,
+    )
+    assert [b.text for b in refined] == ["State", "Bank", "cuts", "Retwveets 480 Subocribe"]
+    assert refined[0].x_min >= 10.0 and refined[2].x_max <= 170.0

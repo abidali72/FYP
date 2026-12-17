@@ -34,6 +34,11 @@ class FrameOCRDetections:
     scale_x: float
     scale_y: float
     boxes: list[RawTextBox]
+    offset_x: float = 0.0
+    offset_y: float = 0.0
+    deskew_angle_deg: float = 0.0
+    processed_width: int = 0
+    processed_height: int = 0
 
 
 def _weighted_confidence(regions: Sequence[OCRTextRegion]) -> float:
@@ -85,6 +90,11 @@ def assemble_ocr_result(
                 scale_y=frame.scale_y,
                 original_width=frame.width,
                 original_height=frame.height,
+                offset_x=frame.offset_x,
+                offset_y=frame.offset_y,
+                deskew_angle_deg=frame.deskew_angle_deg,
+                processed_width=frame.processed_width or None,
+                processed_height=frame.processed_height or None,
             )
             if bbox is None:
                 continue

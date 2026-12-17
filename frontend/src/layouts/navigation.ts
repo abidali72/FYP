@@ -21,7 +21,7 @@ export interface NavItemConfig {
 
 export const PRIMARY_NAV_ITEMS: readonly NavItemConfig[] = [
   {
-    to: "/",
+    to: "/workspace",
     label: "Overview",
     end: true,
     icon: LayoutDashboard,

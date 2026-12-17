@@ -13,7 +13,7 @@ export function NotFoundPage() {
         <Button
           variant="outline"
           size="sm"
-          onClick={() => navigate("/")}
+          onClick={() => navigate("/workspace")}
           leftIcon={<ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />}
         >
           Back to workspace

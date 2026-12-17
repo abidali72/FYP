@@ -54,6 +54,9 @@ if (
 
 installMatchMediaMock();
 
+// jsdom exposes scrollTo but has no layout or scrolling implementation.
+window.scrollTo = () => undefined;
+
 beforeEach(() => {
   installMatchMediaMock();
 });

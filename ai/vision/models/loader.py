@@ -6,6 +6,7 @@ from typing import Any, Literal, Protocol
 
 import numpy as np
 
+from ai.base.fetch import stage_local_ntfs_model_dir
 from ai.base.registry import ModelRegistry, RegistryEntry, sha256_file
 from ai.base.transformers_runtime import transformers_import_lock
 from ai.vision.config import VisionConfig
@@ -51,12 +52,17 @@ def _resolve_device(requested: str, torch_mod: Any) -> str:
 
 
 def build_torchvision_backbone(
-    architecture: Literal["torchvision_efficientnet_b0", "torchvision_vit_b_16"],
+    architecture: Literal[
+        "torchvision_efficientnet_b0",
+        "torchvision_efficientnet_b2",
+        "torchvision_convnext_tiny",
+        "torchvision_vit_b_16",
+    ],
     *,
     num_labels: int,
     pretrained_imagenet_stem: bool = False,
 ) -> Any:
-    """Construct EfficientNet-B0 or ViT-B/16 with a task-specific classification head."""
+    """Construct EfficientNet-B0/B2, ConvNeXt-Tiny, or ViT-B/16 with a task head."""
     import torch.nn as nn
     import torchvision.models as tvm
 
@@ -65,6 +71,20 @@ def build_torchvision_backbone(
         model = tvm.efficientnet_b0(weights=weights)
         in_features = model.classifier[1].in_features
         model.classifier[1] = nn.Linear(in_features, num_labels)
+        return model
+
+    if architecture == "torchvision_efficientnet_b2":
+        weights = tvm.EfficientNet_B2_Weights.DEFAULT if pretrained_imagenet_stem else None
+        model = tvm.efficientnet_b2(weights=weights)
+        in_features = model.classifier[1].in_features
+        model.classifier[1] = nn.Linear(in_features, num_labels)
+        return model
+
+    if architecture == "torchvision_convnext_tiny":
+        weights = tvm.ConvNeXt_Tiny_Weights.DEFAULT if pretrained_imagenet_stem else None
+        model = tvm.convnext_tiny(weights=weights)
+        in_features = model.classifier[2].in_features
+        model.classifier[2] = nn.Linear(in_features, num_labels)
         return model
 
     if architecture == "torchvision_vit_b_16":
@@ -221,6 +241,7 @@ def load_vision_classifier(
 
     import torch
 
+    load_dir = stage_local_ntfs_model_dir(resolved_dir, computed_sha)
     resolved_device = _resolve_device(device, torch)
 
     if card.architecture == "hf_vit":
@@ -228,9 +249,9 @@ def load_vision_classifier(
             from transformers import AutoImageProcessor, AutoModelForImageClassification
 
         try:
-            processor = AutoImageProcessor.from_pretrained(str(resolved_dir), local_files_only=True)
+            processor = AutoImageProcessor.from_pretrained(str(load_dir), local_files_only=True)
             model = AutoModelForImageClassification.from_pretrained(
-                str(resolved_dir),
+                str(load_dir),
                 local_files_only=True,
             )
         except Exception as exc:
@@ -265,21 +286,22 @@ def load_vision_classifier(
         num_labels=len(card.labels),
         pretrained_imagenet_stem=False,
     )
+    staged_weights = find_vision_weights_file(load_dir) or weights_file
     try:
-        if weights_file.suffix == ".safetensors":
+        if staged_weights.suffix == ".safetensors":
             from safetensors.torch import load_file
 
-            state_dict = load_file(str(weights_file), device=resolved_device)
+            state_dict = load_file(str(staged_weights), device=resolved_device)
         else:
             state_dict = torch.load(
-                str(weights_file),
+                str(staged_weights),
                 map_location=resolved_device,
                 weights_only=True,
             )
         model.load_state_dict(state_dict, strict=True)
     except Exception as exc:
         raise VisionModelCardError(
-            f"Failed to load state_dict into {card.architecture} from '{weights_file}': {exc}"
+            f"Failed to load state_dict into {card.architecture} from '{staged_weights}': {exc}"
         ) from exc
 
     model.to(resolved_device)

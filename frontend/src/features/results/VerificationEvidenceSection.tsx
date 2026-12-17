@@ -31,7 +31,13 @@ import type {
   UrlExtractionSummary,
   VerificationSourceStatus,
 } from "../../types";
-import { formatBytes, formatScorePercent, formatTimestamp } from "../../utils";
+import {
+  formatBytes,
+  formatScorePercent,
+  formatTimestamp,
+  isQuestionText,
+} from "../../utils";
+import { EventClusterGraph } from "./EventClusterGraph";
 
 function toSafeHttpUrl(rawUrl: string | null | undefined): string | null {
   if (!rawUrl) {
@@ -228,8 +234,11 @@ export function VerificationEvidenceSection({
   const knowledge = verification?.knowledge_base ?? null;
   const hasRagBreakdown = passages.length > 0 || claims.length > 0;
   const overallVerdict = verification?.overall_verdict ?? "unverified";
+  const isQuestionInquiry = Boolean(claimText && isQuestionText(claimText));
   const verdictCfg =
-    VERDICT_CONFIG[overallVerdict] ?? VERDICT_CONFIG.unverified;
+    isQuestionInquiry && overallVerdict === "unverified" && passages.length > 0
+      ? { label: "Reference answer", variant: "info" as BadgeVariant }
+      : (VERDICT_CONFIG[overallVerdict] ?? VERDICT_CONFIG.unverified);
 
   const supportingCount = passages.filter(
     (p) => p.stance === "corroborating",
@@ -337,8 +346,8 @@ export function VerificationEvidenceSection({
       )}
 
       {verification && (
-        <Card>
-          <CardHeader>
+        <Card className="verification-panel">
+          <CardHeader className="verification-head">
             <div className="min-w-0">
               <CardTitle className="flex items-center gap-2">
                 <ShieldCheck
@@ -349,30 +358,32 @@ export function VerificationEvidenceSection({
               </CardTitle>
               <CardDescription>
                 {verification.status_reason ||
-                  "Grounded evidence retrieval across open encyclopedic knowledge, live news, and fact-check registries."}
+                  "Compare the claims with news reports, reference articles and published fact-checks."}
               </CardDescription>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              {hasRagBreakdown && (
-                <Badge variant={verdictCfg.variant}>{verdictCfg.label}</Badge>
-              )}
-              {verification.cache_hit && (
-                <Badge variant="outline">Cached</Badge>
-              )}
-              <Badge
-                variant={
-                  verification.status === "completed"
-                    ? "success"
-                    : verification.status === "partial"
-                      ? "warning"
-                      : "neutral"
-                }
-                className="capitalize"
-              >
-                {verification.status}
-              </Badge>
+            <div className="verification-tools flex flex-wrap items-center gap-2">
+              <div className="verification-status contents">
+                {hasRagBreakdown && (
+                  <Badge variant={verdictCfg.variant}>{verdictCfg.label}</Badge>
+                )}
+                {verification.cache_hit && (
+                  <Badge variant="outline">Cached</Badge>
+                )}
+                <Badge
+                  variant={
+                    verification.status === "completed"
+                      ? "success"
+                      : verification.status === "partial"
+                        ? "warning"
+                        : "neutral"
+                  }
+                  className="capitalize"
+                >
+                  {verification.status}
+                </Badge>
+              </div>
               {resolvedProof && (
-                <>
+                <div className="verification-actions contents">
                   <Button
                     type="button"
                     variant="outline"
@@ -402,15 +413,15 @@ export function VerificationEvidenceSection({
                   >
                     Download .md
                   </Button>
-                </>
+                </div>
               )}
             </div>
           </CardHeader>
 
-          <CardContent className="space-y-5 text-xs">
+          <CardContent className="verification-body space-y-5 text-xs">
             {/* Grounded RAG Synthesis */}
             {verification.grounded_summary && (
-              <div className="rounded-lg border border-accent/25 bg-elevated/60 p-3.5">
+              <div className="verification-summary rounded-lg border border-accent/25 bg-elevated/60 p-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="flex items-center gap-1.5 font-semibold text-ink">
                     <CheckCircle2
@@ -455,12 +466,12 @@ export function VerificationEvidenceSection({
             {/* Claim-by-claim RAG Evaluation */}
             {claims.length > 0 && (
               <div className="space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
+                <div className="verification-heading flex items-center justify-between gap-2">
                   <h4 className="font-semibold text-ink">
                     Extracted claims ({claims.length})
                   </h4>
                   <span className="text-[11px] text-ink-muted">
-                    Scored for check-worthiness &amp; matched against passages
+                    Each claim is scored and matched to the evidence
                   </span>
                 </div>
                 <ul className="space-y-2">
@@ -474,7 +485,7 @@ export function VerificationEvidenceSection({
                         className="rounded-lg border border-border-subtle p-3"
                       >
                         <div className="flex flex-wrap items-start justify-between gap-2">
-                          <p className="flex-1 font-medium text-ink">
+                          <p className="verification-claim flex-1 font-medium text-ink">
                             &ldquo;{claim.claim_text}&rdquo;
                           </p>
                           <div className="flex shrink-0 flex-wrap items-center gap-1.5">
@@ -489,7 +500,7 @@ export function VerificationEvidenceSection({
                           {claim.rationale}
                         </p>
                         <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-ink-muted">
-                          <span className="font-mono tabular-nums">
+                          <span className="verification-counts font-mono tabular-nums">
                             {claim.supporting_count} supporting ·{" "}
                             {claim.contradicting_count} contradicting ·{" "}
                             {claim.related_count} related
@@ -519,7 +530,7 @@ export function VerificationEvidenceSection({
             {/* HDBSCAN Event Clusters */}
             {eventClusters.length > 0 && (
               <div className="space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
+                <div className="verification-heading flex items-center justify-between gap-2">
                   <h4 className="flex items-center gap-1.5 font-semibold text-ink">
                     <Layers
                       className="h-3.5 w-3.5 text-accent"
@@ -528,9 +539,15 @@ export function VerificationEvidenceSection({
                     Detected event clusters ({eventClusters.length})
                   </h4>
                   <span className="text-[11px] text-ink-muted">
-                    HDBSCAN groups on BERT + lexical similarity
+                    Grouped by wording and meaning using HDBSCAN and BERT
                   </span>
                 </div>
+                <EventClusterGraph
+                  claims={claims}
+                  clusters={eventClusters}
+                  passages={passages}
+                  claimText={claimText}
+                />
                 <ul className="space-y-2">
                   {eventClusters.map((cluster) => {
                     const clusterCfg =
@@ -543,7 +560,7 @@ export function VerificationEvidenceSection({
                         className="scroll-mt-20 rounded-lg border border-border-subtle bg-elevated/35 p-3"
                       >
                         <div className="flex flex-wrap items-start justify-between gap-2">
-                          <div className="min-w-0 flex-1 space-y-1">
+                          <div className="verification-event min-w-0 flex-1 space-y-1">
                             <div className="flex flex-wrap items-center gap-1.5">
                               <Badge variant="info" className="tabular-nums">
                                 Event #{cluster.cluster_id}
@@ -615,7 +632,7 @@ export function VerificationEvidenceSection({
             {/* BM25 Ranked Evidence Passages */}
             {passages.length > 0 && (
               <div className="space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
+                <div className="verification-heading flex items-center justify-between gap-2">
                   <h4 className="font-semibold text-ink">
                     Ranked evidence passages ({passages.length})
                   </h4>
@@ -641,14 +658,16 @@ export function VerificationEvidenceSection({
                         className="scroll-mt-20 rounded-lg border border-border-subtle bg-elevated/40 p-3"
                       >
                         <div className="flex flex-wrap items-start justify-between gap-2">
-                          <div className="min-w-0 flex-1 space-y-1">
+                          <div className="verification-source min-w-0 flex-1 space-y-1">
                             <div className="flex flex-wrap items-center gap-1.5">
                               <Badge variant="outline" className="tabular-nums">
                                 [{passage.id}]
                               </Badge>
                               <Badge variant="neutral">
-                                {SOURCE_TYPE_LABELS[passage.source_type]} ·{" "}
-                                {passage.provider}
+                                {SOURCE_TYPE_LABELS[passage.source_type]}
+                                {passage.provider !==
+                                  SOURCE_TYPE_LABELS[passage.source_type] &&
+                                  ` · ${passage.provider}`}
                               </Badge>
                               {passage.rating && (
                                 <Badge variant="warning">
@@ -704,9 +723,12 @@ export function VerificationEvidenceSection({
                             </Badge>
                           </div>
                         </div>
-                        <p className="mt-1.5 leading-relaxed text-ink-secondary">
-                          {passage.snippet}
-                        </p>
+                        {passage.snippet?.trim() &&
+                          passage.snippet.trim() !== passage.title?.trim() && (
+                            <p className="mt-1.5 leading-relaxed text-ink-secondary">
+                              {passage.snippet}
+                            </p>
+                          )}
                         <div className="mt-2 flex flex-wrap gap-3 text-[11px] text-ink-muted">
                           {passage.publisher && (
                             <span>Source: {passage.publisher}</span>

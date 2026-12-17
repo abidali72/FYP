@@ -1,0 +1,7 @@
+# Analysis workspace artwork
+
+The built-in imagegen tool created the transparent typewriter collage. The optimized site asset is `frontend/src/assets/analysis-typewriter.webp`.
+
+## Generation prompt
+
+Generate a standalone TRANSPARENT PNG editorial cutout illustration for a journalism tool. Wide horizontal 2:1 composition, completely isolated against transparency, all edges of the artwork visible. A single beautiful vintage black manual typewriter viewed from slightly above at a dynamic three-quarter angle facing slightly to the left, round keys and intricate silvery details, one white sheet of typing paper coming up out of its roller. Graphic monochrome archival photographic halftone black ink and white collage, tactile newsprint texture. Behind the typewriter, a large vivid electric ultramarine cobalt blue graphic flat circle (#2048ff), with a couple of diagonal torn white newspaper clippings with tiny illegible black printed columns, mixed sizes, extending out on either side, wide, ripped paper edges. One small cluster of graphic cobalt halftone dots at upper right. Clean, highly legible, minimal, bold, beautifully composed iconic silhouette even at 320 px wide, sophisticated Swiss editorial magazine art direction. Typewriter dominant in the center. Limited palette strictly black, grayscale, WHITE paper, and electric royal blue, crisp high contrast. No beige, no shadows, no background color, no text labels, no logos, no readable words. Make the paper opaque white. No hands. No people.

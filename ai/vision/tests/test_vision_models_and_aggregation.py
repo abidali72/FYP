@@ -50,14 +50,25 @@ def test_model_card_rejects_unfinetuned_or_imagenet_models() -> None:
         )
 
 
-def test_torchvision_efficientnet_safetensors_save_load_and_sha_check(tmp_path: Path) -> None:
-    """Torchvision EfficientNet-B0 saves/loads via safetensors and verifies SHA-256."""
+@pytest.mark.parametrize(
+    "architecture",
+    [
+        "torchvision_efficientnet_b0",
+        "torchvision_efficientnet_b2",
+        "torchvision_convnext_tiny",
+    ],
+)
+def test_torchvision_efficientnet_safetensors_save_load_and_sha_check(
+    tmp_path: Path,
+    architecture: str,
+) -> None:
+    """Torchvision EfficientNet/ConvNeXt saves/loads via safetensors and verifies SHA-256."""
     from safetensors.torch import save_file
 
-    model_dir = tmp_path / "effnet_manip"
+    model_dir = tmp_path / architecture
     model_dir.mkdir()
     model = build_torchvision_backbone(
-        "torchvision_efficientnet_b0",
+        architecture,  # type: ignore[arg-type]
         num_labels=2,
         pretrained_imagenet_stem=False,
     )
@@ -66,11 +77,11 @@ def test_torchvision_efficientnet_safetensors_save_load_and_sha_check(tmp_path: 
     save_file(state_dict, str(weights_path))
 
     card = VisionModelCard(
-        model_id="effnet-manip-test",
+        model_id=f"{architecture}-test",
         version="0.1.0",
         task="manipulation",
-        architecture="torchvision_efficientnet_b0",
-        base_model="torchvision/efficientnet_b0",
+        architecture=architecture,  # type: ignore[arg-type]
+        base_model=f"torchvision/{architecture.removeprefix('torchvision_')}",
         is_task_finetuned=True,
         labels=["authentic", "manipulated"],
         label_polarity={"authentic": "authentic", "manipulated": "manipulated"},
@@ -145,3 +156,77 @@ def test_temporal_pooling_and_flagged_video_frame_thumbnails(tmp_path: Path) -> 
     assert flagged[0].frame_index == 5
     assert flagged[0].thumbnail_url == "/media/frames/vid_frame_5.png"
     assert (tmp_path / "thumbs" / "vid_frame_5.png").is_file()
+
+
+def test_mediapipe_face_detector_checks_integrity_and_decodes_boxes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """MediaPipeFaceDetector validates .onnx/.data SHA-256 and decodes letterboxed boxes."""
+    import json
+
+    import cv2
+
+    from ai.vision.models.errors import VisionModelUnavailableError
+    from ai.vision.models.face_detector import MediaPipeFaceDetector
+
+    model_dir = tmp_path / "mediapipe_face_detector"
+    model_dir.mkdir()
+    onnx_path = model_dir / "face_detector.onnx"
+    data_path = model_dir / "face_detector.data"
+    onnx_path.write_bytes(b"fake-onnx-graph")
+    data_path.write_bytes(b"fake-onnx-weights")
+
+    onnx_sha = sha256_file(onnx_path)
+    data_sha = sha256_file(data_path)
+    meta_path = model_dir / "face_detector_meta.json"
+    meta_path.write_text(
+        json.dumps(
+            {
+                "external_data_file": "face_detector.data",
+                "external_data_sha256": data_sha,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(VisionIntegrityError):
+        MediaPipeFaceDetector(onnx_path, expected_sha256="f" * 64)
+
+    data_path.write_bytes(b"tampered-weights")
+    with pytest.raises(VisionIntegrityError):
+        MediaPipeFaceDetector(onnx_path, expected_sha256=onnx_sha)
+
+    data_path.write_bytes(b"fake-onnx-weights")
+    data_path.unlink()
+    with pytest.raises(VisionModelUnavailableError):
+        MediaPipeFaceDetector(onnx_path, expected_sha256=onnx_sha)
+
+    data_path.write_bytes(b"fake-onnx-weights")
+
+    class _FakeNet:
+        def setInput(self, blob: np.ndarray) -> None:
+            assert blob.shape == (1, 3, 256, 256)
+
+        def forward(self, names: list[str]) -> tuple[np.ndarray, ...]:
+            coords1 = np.zeros((1, 512, 16), dtype=np.float32)
+            coords2 = np.zeros((1, 384, 16), dtype=np.float32)
+            scores1 = np.full((1, 512, 1), -10.0, dtype=np.float32)
+            scores2 = np.full((1, 384, 1), -10.0, dtype=np.float32)
+            scores1[0, 272, 0] = 3.0
+            coords1[0, 272, 0] = 0.0
+            coords1[0, 272, 1] = 0.0
+            coords1[0, 272, 2] = 64.0
+            coords1[0, 272, 3] = 64.0
+            return coords1, coords2, scores1, scores2
+
+    monkeypatch.setattr(cv2.dnn, "readNetFromONNX", lambda _p: _FakeNet())
+    det = MediaPipeFaceDetector(onnx_path, expected_sha256=onnx_sha)
+    assert det.metadata.model_id == "mediapipe-face-detector"
+    img = np.zeros((256, 512, 3), dtype=np.uint8)
+    boxes = det.detect(img)
+    assert len(boxes) == 1
+    assert boxes[0].score > 0.9
+    assert 0 <= boxes[0].x < 512 and 0 <= boxes[0].y < 256
+    assert boxes[0].width > 50 and boxes[0].height > 50
+    assert det.detect(np.zeros((0, 0, 3), dtype=np.uint8)) == []

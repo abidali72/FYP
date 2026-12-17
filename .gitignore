@@ -49,6 +49,7 @@ datasets/benchmarks/*
 model_artifacts/**/*.pt
 model_artifacts/**/*.pth
 model_artifacts/**/*.onnx
+model_artifacts/**/*.data
 model_artifacts/**/*.bin
 model_artifacts/**/*.safetensors
 model_artifacts/**/*.ckpt

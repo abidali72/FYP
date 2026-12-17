@@ -120,7 +120,7 @@ describe("System QA & frontend security/resilience regression suite", () => {
     document.documentElement.classList.remove("dark");
   });
 
-  it("supports sidebar collapse/expand, /workspace redirect, skip link, and theme toggling", async () => {
+  it("supports workspace navigation to history, the geography menu, skip link, and theme toggling", async () => {
     vi.spyOn(analysisService, "listAnalyses").mockResolvedValue({
       schema_version: SCHEMA_VERSION,
       items: [],
@@ -147,13 +147,24 @@ describe("System QA & frontend security/resilience regression suite", () => {
       screen.getByRole("link", { name: /Skip to main content/i }),
     ).toHaveAttribute("href", "#main-content");
 
-    const collapseBtn = screen.getByRole("button", {
-      name: /Collapse sidebar/i,
-    });
-    fireEvent.click(collapseBtn);
+    fireEvent.click(screen.getByRole("link", { name: "All history" }));
     expect(
-      screen.getByRole("button", { name: /Expand sidebar/i }),
-    ).toHaveAttribute("aria-expanded", "false");
+      await screen.findByRole("heading", { name: /Analysis history/i }),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /More/i }));
+    fireEvent.click(screen.getByRole("link", { name: "Geography" }));
+    expect(
+      await screen.findByRole("heading", { name: /Location map/i }),
+    ).toBeInTheDocument();
+    const menu = screen.getByRole("button", { name: /More/i });
+    expect(menu).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(menu);
+    expect(screen.getByRole("link", { name: "Geography" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(menu).toHaveAttribute("aria-expanded", "false");
 
     const darkBtn = screen.getByRole("button", { name: /Dark theme/i });
     fireEvent.click(darkBtn);
@@ -261,6 +272,95 @@ describe("System QA & frontend security/resilience regression suite", () => {
     expect(
       screen.queryByRole("link", { name: /View ELA heatmap/i }),
     ).not.toBeInTheDocument();
+  });
+
+  it("renders inline ELA toggle, safe video frame thumbnails, and media-news guidance", () => {
+    const validId = "dddddddd-4444-4444-8444-444444444444";
+    const videoReport = makeSampleResponse(validId, {
+      input_type: "video",
+    });
+    videoReport.results.nlp = {
+      schema_version: SCHEMA_VERSION,
+      status: "success",
+      status_reason: null,
+      confidence: 0.85,
+      confidence_level: "high",
+      model_meta: null,
+      sub_models: [],
+      warnings: [],
+      error: null,
+      processing_ms: 12,
+      alphabetic_token_count: 14,
+      verdict: "potentially_reliable",
+      predicted_label: "reliable",
+      label_probabilities: { reliable: 0.85, fake: 0.15 },
+      credibility: {
+        risk_score: 0.15,
+        risk_tier: "low",
+        confidence: 0.85,
+      },
+      bias: null,
+      sensationalism_score: 0.1,
+      evidence_spans: [],
+      entities: [],
+    };
+    videoReport.results.vision!.visual_risk_score = 0.91;
+    videoReport.results.vision!.manipulation = {
+      status: "success",
+      manipulation_score: 0.91,
+      risk_tier: "high",
+      confidence: 0.82,
+      is_synthetic_suspected: true,
+    };
+    videoReport.results.vision!.flagged_frames = [
+      {
+        frame_index: 2,
+        timestamp_seconds: 2.0,
+        deepfake_score: 0.91,
+        thumbnail_url: `/media/frames/${validId}/clip_frame_2.png`,
+      },
+      {
+        frame_index: 5,
+        timestamp_seconds: 5.0,
+        deepfake_score: 0.84,
+        thumbnail_url: "https://evil.example/frame.png",
+      },
+    ];
+
+    render(
+      <MemoryRouter>
+        <AnalysisReportView response={videoReport} />
+      </MemoryRouter>,
+    );
+
+    expect(
+      screen.getByText(/Likely AI-generated or manipulated video/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Neutral wording != real media/i),
+    ).toBeInTheDocument();
+
+    const safeThumb = screen.getByRole("img", {
+      name: /Flagged video frame 2 at 2\.0s/i,
+    });
+    expect(safeThumb).toHaveAttribute(
+      "src",
+      `/media/frames/${validId}/clip_frame_2.png`,
+    );
+    expect(
+      screen.queryByRole("img", {
+        name: /Flagged video frame 5 at 5\.0s/i,
+      }),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /Preview ELA heatmap inline/i }),
+    );
+    expect(
+      screen.getByRole("img", {
+        name: /Error Level Analysis heatmap/i,
+      }),
+    ).toHaveAttribute("src", `/media/ela/${validId}.png`);
   });
 
   it("clears stale report header on route change to missing report and handles 503 retries", async () => {

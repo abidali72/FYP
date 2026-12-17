@@ -1,0 +1,41 @@
+# GPU/Colab deepfake face detector on EfficientNet-B0 aligned with YuNet face crops.
+# Trained on Sowaiba01/Deepfake (MIT, paired face swaps; fallback: desireemcv/face-real-vs-fake),
+# strictly grouped by source/target face identity across train/valid/test splits.
+
+task: deepfake
+architecture: torchvision_efficientnet_b0
+model_id: efficientnet-b0-deepfake-v2-gpu
+version: "2.0.0"
+base_model: torchvision/efficientnet_b0
+pretrained_backbone: true
+
+dataset:
+  manifest_path: datasets/processed/vision_deepfake_gpu/manifest.jsonl
+  require_disjoint_groups: true
+
+labels:
+  - authentic
+  - deepfake
+
+label_polarity:
+  authentic: authentic
+  deepfake: deepfake
+
+input_size: 224
+batch_size: 32
+eval_batch_size: 64
+epochs: 8
+learning_rate: 2.0e-4
+weight_decay: 0.01
+grad_clip: 1.0
+jpeg_aug_quality_range:
+  - 40
+  - 95
+seed: 42
+class_weighting: true
+early_stopping_patience: 3
+device: auto
+
+license: "BSD-3-Clause (torchvision EfficientNet-B0); MIT (Sowaiba01/Deepfake)"
+training_datasets:
+  - "Sowaiba01/Deepfake paired real vs inswapper_128 face swaps (MIT)"
