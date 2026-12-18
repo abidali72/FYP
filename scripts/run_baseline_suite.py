@@ -47,6 +47,8 @@ from ai.ocr.inference.service import OCRService
 from ai.vision.evaluation.metrics import (
     classification_report as vis_classification_report,
 )
+from shared.contracts.enums import ModuleStatus
+from shared.contracts.vision import VisionResult
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 BM_ROOT = REPO_ROOT / "datasets" / "benchmarks"
@@ -545,6 +547,26 @@ def eval_ocr() -> dict[str, Any]:
     }
 
 
+def _deepfake_score(result: VisionResult) -> float | None:
+    """Use only confident, face-backed scores for thresholded benchmark decisions."""
+    df = result.deepfake
+    if df is None or df.status != ModuleStatus.SUCCESS or not df.faces_detected:
+        return None
+    return df.deepfake_score
+
+
+def _face_metrics(targets: list[int], scores: list[float]) -> dict[str, float | None]:
+    predictions = [int(score >= 0.5) for score in scores]
+    rep = (
+        vis_classification_report(targets, predictions, ("authentic", "deepfake")) if scores else {}
+    )
+    return {
+        "accuracy": rep.get("accuracy"),
+        "macro_f1": rep.get("macro_f1"),
+        "roc_auc": binary_roc_auc(targets, scores),
+    }
+
+
 def eval_vision() -> dict[str, Any]:
     settings = Settings()
     vis = get_vision_service(settings)
@@ -596,60 +618,68 @@ def eval_vision() -> dict[str, Any]:
             "qf70_roc_auc": binary_roc_auc(qf_yt, qf_scores) if qf_yt else None,
         }
 
-    # 2. Deepfake faces eval (vit_deepfake_baseline + YuNet + dinov2 comparison)
+    # 2. Compare face and whole-image decisions on the same scored images.
     df_items = json.loads(
         (BM_ROOT / "vision_multimodal" / "deepfake_faces" / "manifest.json").read_text(
             encoding="utf-8"
         )
     )
-    yt_df, yp_df, scores_df = [], [], []
-    det_yt, det_yp, det_scores = [], [], []
-    manip_on_df_scores, manip_on_df_yp = [], []
-    faces_detected = 0
+    det_yt, det_scores = [], []
+    paired_yt, paired_df, paired_manip = [], [], []
+    statuses: Counter[str] = Counter()
+    models_used: set[str] = set()
+    with_face = no_face = 0
     for idx, it in enumerate(df_items):
         if idx % 30 == 0:
             print(f"    vision [deepfake_faces] {idx}/{len(df_items)}", flush=True)
+        if it.get("polarity") not in ("authentic", "deepfake"):
+            statuses["unknown_label"] += 1
+            continue
         vr = vis.analyze(REPO_ROOT / it["image_path"])
+        models_used.update(m.model_id for m in (vr.model_meta, *vr.sub_models) if m)
         y = 1 if it["polarity"] == "deepfake" else 0
-        has_face = bool(
-            vr.deepfake
-            and vr.deepfake.faces_detected
-            and vr.deepfake.faces_detected > 0
-            and vr.deepfake.deepfake_score is not None
-        )
-        if has_face:
-            faces_detected += 1
-            det_p = float(vr.deepfake.deepfake_score)  # type: ignore[union-attr]
-            det_yt.append(y)
-            det_scores.append(det_p)
-            det_yp.append(1 if det_p >= 0.5 else 0)
-        p = float(vr.deepfake.deepfake_score) if has_face else 0.5  # type: ignore[union-attr]
-        yt_df.append(y)
-        scores_df.append(p)
-        yp_df.append(1 if p >= 0.5 else 0)
-        mp = (
-            float(vr.manipulation.manipulation_score)
-            if (vr.manipulation and vr.manipulation.manipulation_score is not None)
-            else 0.5
-        )
-        manip_on_df_scores.append(mp)
-        manip_on_df_yp.append(1 if mp >= 0.5 else 0)
-    rep_df = vis_classification_report(yt_df, yp_df, ("authentic", "deepfake"))
-    rep_det = vis_classification_report(det_yt, det_yp, ("authentic", "deepfake")) if det_yt else {}
-    rep_manip_df = vis_classification_report(yt_df, manip_on_df_yp, ("authentic", "deepfake"))
+        df = vr.deepfake
+        statuses[df.status.value if df else "unknown"] += 1
+        if df and df.faces_detected:
+            with_face += 1
+        elif df and df.status == ModuleStatus.MISSING_RESULTS and df.frames_evaluated:
+            no_face += 1
+        p = _deepfake_score(vr)
+        if p is None:
+            continue
+        det_yt.append(y)
+        det_scores.append(p)
+        mp = vr.manipulation
+        if mp and mp.status == ModuleStatus.SUCCESS and mp.manipulation_score is not None:
+            paired_yt.append(y)
+            paired_df.append(p)
+            paired_manip.append(mp.manipulation_score)
+    rep_det = _face_metrics(det_yt, det_scores)
+    unscored = len(df_items) - len(det_yt)
     out["deepfake_faces"] = {
-        "samples": len(yt_df),
-        "face_detection_rate": round(faces_detected / max(1, len(yt_df)), 4),
-        "accuracy_all": rep_df["accuracy"],
-        "macro_f1_all": rep_df["macro_f1"],
-        "accuracy_faces_only": rep_det.get("accuracy"),
-        "macro_f1_faces_only": rep_det.get("macro_f1"),
-        "roc_auc_faces_only": binary_roc_auc(det_yt, det_scores) if det_yt else None,
+        "samples": len(df_items),
+        "models_used": sorted(models_used),
+        "status_counts": dict(statuses),
+        "scored": len(det_yt),
+        "unscored": unscored,
+        "with_face": with_face,
+        "no_face": no_face,
+        "face_detection_rate": round(with_face / (with_face + no_face), 4)
+        if with_face + no_face
+        else None,
+        "accuracy_all": rep_det["accuracy"] if not unscored else None,
+        "macro_f1_all": rep_det["macro_f1"] if not unscored else None,
+        "accuracy_faces_only": rep_det["accuracy"],
+        "macro_f1_faces_only": rep_det["macro_f1"],
+        "roc_auc_faces_only": rep_det["roc_auc"],
         "ece_faces_only": expected_calibration_error(det_yt, [[1.0 - s, s] for s in det_scores])
         if det_yt
         else None,
-        "dinov2_on_deepfake_acc": rep_manip_df["accuracy"],
-        "dinov2_on_deepfake_auc": binary_roc_auc(yt_df, manip_on_df_scores),
+        "paired_comparison": {
+            "samples": len(paired_yt),
+            "deepfake": _face_metrics(paired_yt, paired_df),
+            "manipulation": _face_metrics(paired_yt, paired_manip),
+        },
     }
 
     # 3. Benign distortion false-positive audit (all authentic images!)
@@ -659,7 +689,7 @@ def eval_vision() -> dict[str, Any]:
         )
     )
     fpr_by_cond: dict[str, dict[str, int]] = defaultdict(
-        lambda: {"manip_fp": 0, "df_fp": 0, "overall_fp": 0, "n": 0}
+        lambda: {"manip_fp": 0, "df_fp": 0, "df_scored": 0, "overall_fp": 0, "n": 0}
     )
     for it in ben_items:
         vr = vis.analyze(REPO_ROOT / it["image_path"])
@@ -667,15 +697,19 @@ def eval_vision() -> dict[str, Any]:
         fpr_by_cond[c]["n"] += 1
         if vr.manipulation and (vr.manipulation.manipulation_score or 0.0) >= 0.5:
             fpr_by_cond[c]["manip_fp"] += 1
-        if vr.deepfake and (vr.deepfake.deepfake_score or 0.0) >= 0.5:
-            fpr_by_cond[c]["df_fp"] += 1
+        df_score = _deepfake_score(vr)
+        if df_score is not None:
+            fpr_by_cond[c]["df_scored"] += 1
+            fpr_by_cond[c]["df_fp"] += int(df_score >= 0.5)
         if (vr.visual_risk_score or 0.0) >= 0.5:
             fpr_by_cond[c]["overall_fp"] += 1
     out["benign_distortion_fpr"] = {
         k: {
             "n": v["n"],
             "manip_fpr": round(v["manip_fp"] / v["n"], 4),
-            "df_fpr": round(v["df_fp"] / v["n"], 4),
+            "df_scored": v["df_scored"],
+            "df_unscored": v["n"] - v["df_scored"],
+            "df_fpr": round(v["df_fp"] / v["df_scored"], 4) if v["df_scored"] else None,
             "visual_risk_fpr": round(v["overall_fp"] / v["n"], 4),
         }
         for k, v in fpr_by_cond.items()
