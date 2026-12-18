@@ -1,7 +1,9 @@
 """Exercise dated event separation and passage selection."""
 
+from itertools import permutations
 from types import SimpleNamespace
 
+import numpy as np
 from app.services.event_clustering import (
     cluster_events,
     different_event_date,
@@ -37,6 +39,75 @@ def test_hdbscan_groups_same_event_reports_and_separates_different_years() -> No
     assert third is not None and third == fourth
     assert first != third
     assert noise is None
+
+
+def test_undated_report_joins_closest_compatible_event_in_every_input_order() -> None:
+    docs = [
+        "Zurich downtown bridge reopened after repairs in 2020",
+        "Zurich downtown bridge reopened after repairs in 2024",
+        "Zurich downtown bridge reopened after repairs",
+    ]
+    vectors = [[0.7, 0.7], [0.99, 0.01], [1, 0]]
+    for order in permutations(range(3)):
+        result = cluster_events(
+            [[1, 0]],
+            [vectors[i] for i in order],
+            [docs[i] for i in order],
+            [f"story-{i}" for i in order],
+            [set(tokenize_terms(docs[i])) for i in order],
+        )
+        assert dict(zip(order, result.groups, strict=True)) == {0: None, 1: 1, 2: 1}
+
+
+def test_repeated_excerpts_cannot_move_the_center_or_create_density() -> None:
+    docs = [
+        "Zurich downtown bridge reopened after repairs",
+        "Zurich bridge reopened after repairs downtown",
+        "Davos storm closed schools",
+    ]
+    vectors = [[1, 0.2], [1, -0.3], [-1, 0.1]]
+
+    def group(indices: list[int]):
+        return cluster_events(
+            [[1, 0]],
+            [vectors[i] for i in indices],
+            [docs[i] for i in indices],
+            [f"story-{i}" for i in indices],
+            [set(tokenize_terms(docs[i])) for i in indices],
+            center_embeddings=True,
+        )
+
+    baseline = group([0, 1, 2])
+    repeated = group([0, 1, 2] + [0] * 10)
+    assert baseline.groups == (1, 1, None)
+    assert repeated.groups == baseline.groups + (1,) * 10
+    assert repeated.cluster_coherence == baseline.cluster_coherence
+    np.testing.assert_allclose(repeated.claim_similarity[:, :3], baseline.claim_similarity)
+    assert group([0, 0]).groups == (None, None)
+
+
+def test_noise_cannot_bridge_distinct_hdbscan_labels(monkeypatch) -> None:
+    from sklearn.cluster import HDBSCAN
+
+    # Isolate the post-processing from sklearn's cluster selection on tiny inputs.
+    monkeypatch.setattr(HDBSCAN, "fit_predict", lambda self, x: np.array([0, 0, 1, 1, -1, -1]))
+    docs = [
+        "Zurich bridge reopened after repairs",
+        "Zurich bridge open following repairs",
+        "Zurich bridge resumed traffic after repairs",
+        "Zurich bridge repairs completed",
+        "Zurich bridge traffic resumed following repairs",
+        "Davos storm closed schools",
+    ]
+    vectors = [[1, 0.6], [1, 0.5], [1, 0.1], [1, 0], [1, 0.05], [0, -1]]
+    result = cluster_events(
+        [[1, 0]],
+        vectors,
+        docs,
+        [f"story-{i}" for i in range(len(docs))],
+        [set(tokenize_terms(doc)) for doc in docs],
+    )
+    assert result.groups == (1, 1, 2, 2, 2, None)
 
 
 def test_event_dates_recognize_same_day_in_english_and_iso_formats() -> None:

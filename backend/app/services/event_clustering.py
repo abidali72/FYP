@@ -516,13 +516,10 @@ def _normalize_rows(vectors: np.ndarray) -> np.ndarray:
     return vectors / np.maximum(norms, 1e-12)
 
 
-def _center_embeddings(claims: np.ndarray, passages: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Remove the shared anisotropy direction of cross-encoder embeddings."""
-    if len(claims) + len(passages) < 3:
-        return claims, passages
-    combined = np.vstack([claims, passages])
-    combined = combined - combined.mean(axis=0, keepdims=True)
-    return combined[: len(claims)], combined[len(claims) :]
+def _passage_features(claims: np.ndarray, passages: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Return unit passage vectors and each claim's cosine similarity to every excerpt."""
+    vectors = _normalize_rows(passages)
+    return vectors, np.clip(_normalize_rows(claims) @ vectors.T, -1.0, 1.0)
 
 
 def has_conflicting_event_details(left_text: str, right_text: str) -> bool:
@@ -591,25 +588,33 @@ def _assign_groups(
 ) -> tuple[tuple[int | None, ...], dict[int, float]]:
     """Turn HDBSCAN labels into strict, deterministic same-event cliques.
 
-    HDBSCAN marks tight two-story pairs as noise on small corpora. Process the
-    points it did cluster first, then let compatible noise points join a clique.
-    The clique check prevents single-linkage chains from merging separate events.
+    Form cliques within each label first, then attach compatible noise and
+    recover tight pairs HDBSCAN can miss on small corpora. Within each step
+    consider the closest pairs first, breaking ties by canonical story order.
     """
-    order = sorted(range(len(indices)), key=lambda pos: (labels[pos] == -1, pos))
-    buckets: list[list[int]] = []
-    for pos in order:
-        bucket = next(
-            (
-                group
-                for group in buckets
-                if all(distances[pos, member] <= _GROUP_DISTANCE for member in group)
-            ),
-            None,
-        )
-        if bucket is None:
-            buckets.append([pos])
-        else:
-            bucket.append(pos)
+    positions = range(len(indices))
+    buckets = {pos: [pos] for pos in positions}
+    owner = list(positions)
+    noise = (labels == -1).astype(int)
+    links = sorted(
+        (noise[i] + noise[j], distances[i, j], i, j)
+        for i in positions
+        for j in range(i)
+        if distances[i, j] <= _GROUP_DISTANCE
+    )
+    for _, _, i, j in links:
+        left, right = owner[i], owner[j]
+        if left == right:
+            continue
+        # Keep a labeled owner so noise can never bridge two distinct HDBSCAN labels.
+        if noise[left]:
+            left, right = right, left
+        if not noise[right] and labels[left] != labels[right]:
+            continue
+        if all(distances[a, b] <= _GROUP_DISTANCE for a in buckets[left] for b in buckets[right]):
+            for pos in buckets.pop(right):
+                owner[pos] = left
+                buckets[left].append(pos)
 
     groups: dict[str, int] = {}
     coherence: dict[int, float] = {}
@@ -617,7 +622,7 @@ def _assign_groups(
     # Order buckets by their content keys (not input positions) so identical
     # evidence sets yield stable event numbers across re-runs and workers.
     for bucket in sorted(
-        (bucket for bucket in buckets if len(bucket) >= 2),
+        (bucket for bucket in buckets.values() if len(bucket) >= 2),
         key=lambda group: min(document_keys[indices[pos]] for pos in group),
     ):
         for pos in bucket:
@@ -661,24 +666,23 @@ def cluster_events(
     ):
         raise ValueError("Invalid event embedding dimensions or values.")
 
-    if center_embeddings:
-        claims, passages = _center_embeddings(claims, passages)
-    claims, passages = _normalize_rows(claims), _normalize_rows(passages)
-    similarity = np.clip(claims @ passages.T, -1.0, 1.0)
-    if len(document_keys) < 2:
-        return EventFeatures(similarity, (None,) * len(documents))
-
-    # One row per source story. Multiple excerpts from the same URL don't create density.
+    # Pick the closest excerpt per story before duplicate rows can shift the center.
+    # Canonical key order also makes HDBSCAN and equal-distance ties reproducible.
+    vectors, similarity = _passage_features(claims, passages)
+    scores = similarity.max(axis=0)
     representatives: dict[str, int] = {}
-    for index, key in enumerate(document_keys):
-        previous = representatives.get(key)
-        if previous is None or similarity[:, index].max() > similarity[:, previous].max():
-            representatives[key] = index
+    for index in sorted(
+        range(len(documents)), key=lambda i: (document_keys[i], -scores[i], documents[i])
+    ):
+        representatives.setdefault(document_keys[index], index)
     indices = list(representatives.values())
+    if center_embeddings and len(claims) + len(indices) >= 3:
+        center = np.vstack([claims, passages[indices]]).mean(axis=0)
+        vectors, similarity = _passage_features(claims - center, passages - center)
     if len(indices) < 2:
         return EventFeatures(similarity, (None,) * len(documents))
 
-    vectors = passages[indices]
+    vectors = vectors[indices]
     semantic = np.clip(1.0 - vectors @ vectors.T, 0.0, 2.0)
     distances = np.zeros_like(semantic)
     for i, left in enumerate(indices):

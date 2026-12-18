@@ -12,6 +12,7 @@ from app.db.session import dispose_engine, get_engine, session_scope
 from app.main import create_app
 from app.services import ingestion
 from app.services.news_scraper import PAKISTANI_NEWS_CHANNELS
+from app.services.url_fetcher import validate_and_normalize_url
 from app.utils.datetime import utc_now
 from fastapi.testclient import TestClient
 from pytest import MonkeyPatch
@@ -373,6 +374,16 @@ def test_workspace_poll_endpoint_ingests_due_feeds_and_groups_acronym_events(
         "https://www.dawn.com/feeds/business": dawn_rss,
         "https://www.geo.tv/rss/1/2": geo_rss,
     }
+
+    # Run the real URL policy against a fixed public address without external DNS.
+    def resolve_feed(host: str, port: int):
+        assert host in {"www.dawn.com", "www.geo.tv"}
+        return [(2, 1, 6, "", ("93.184.216.34", port))]
+
+    monkeypatch.setattr(
+        "app.api.v1.intelligence.validate_and_normalize_url",
+        lambda url: validate_and_normalize_url(url, resolver=resolve_feed),
+    )
     monkeypatch.setattr(
         ingestion,
         "_read_feed",
