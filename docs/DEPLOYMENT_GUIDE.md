@@ -42,8 +42,9 @@ and move migration into a separate release task before using multiple replicas.
   with the real operator address to create the initial account interactively.
 - **Render API and Netlify site.** Review hosting costs, including PostgreSQL and the persistent
   media disk. Configure the proxy allowlist with the actual trusted ingress addresses.
-  Set `CORS_ORIGINS` to the exact public site origin. The Render blueprint defines the API
-  and database. For feed monitoring, also run a single worker from `backend/` using
+  Set `CORS_ORIGINS` to the exact public site origin. The Render blueprint defines the API,
+  a singleton feed worker (`sentilliq-worker` running `app.workers.ingest_feeds`), and database.
+  If deploying outside the Blueprint, run a single worker from `backend/` using
   `PYTHONPATH=.. python -m app.workers.ingest_feeds` against the migrated database.
   Set Netlify's base directory to `frontend` and set `BACKEND_ORIGIN` to the deployed API
   HTTPS origin without a path. The build verifies readiness and generates

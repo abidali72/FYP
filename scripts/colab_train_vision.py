@@ -101,20 +101,24 @@ def _load_benchmark_fingerprints() -> set[str]:
     return fps
 
 
-def _ensure_yunet_detector() -> Any:
-    """Load local YuNet face detector (downloading MIT ONNX weights automatically if missing)."""
-    from ai.vision.models.download import download_yunet_face_detector
-    from ai.vision.models.face_detector import YuNetFaceDetector
+def _ensure_face_detector() -> Any:
+    """Load Apache-2.0 MediaPipe BlazeFace detector aligned with runtime deepfake inference."""
+    from ai.vision.models.download import download_mediapipe_face_detector
+    from ai.vision.models.face_detector import MediaPipeFaceDetector
 
-    yunet_dir = REPO_ROOT / "model_artifacts" / "vision" / "yunet_face_detector"
-    onnx_path = yunet_dir / "face_detection_yunet_2023mar.onnx"
-    if not onnx_path.is_file():
+    mp_dir = REPO_ROOT / "model_artifacts" / "vision" / "mediapipe_face_detector"
+    onnx_path = mp_dir / "face_detector.onnx"
+    data_path = mp_dir / "face_detector.data"
+    if not (onnx_path.is_file() and data_path.is_file()):
         print(
-            "Downloading MIT YuNet face detector for crop-aligned v3 training...",
+            "Downloading Apache-2.0 MediaPipe BlazeFace detector for crop-aligned v3 training...",
             flush=True,
         )
-        onnx_path = download_yunet_face_detector(yunet_dir)
-    return YuNetFaceDetector(onnx_path, score_threshold=0.55, max_faces=2)
+        onnx_path = download_mediapipe_face_detector(mp_dir)
+    return MediaPipeFaceDetector(onnx_path, score_threshold=0.55, max_faces=2)
+
+
+_ensure_yunet_detector = _ensure_face_detector
 
 
 def _extract_yunet_face_crop(
@@ -123,7 +127,7 @@ def _extract_yunet_face_crop(
     *,
     margin: float = 1.3,
 ) -> tuple[Any | None, float]:
-    """Return primary 1.3x-margin YuNet face crop PIL image and box area ratio."""
+    """Return primary 1.3x-margin face crop PIL image and box area ratio."""
     import numpy as np
     from PIL import Image
 
@@ -131,10 +135,14 @@ def _extract_yunet_face_crop(
 
     arr = np.asarray(rgb_pil, dtype=np.uint8)
     h, w = arr.shape[:2]
+    if min(w, h) < 64:
+        return None, 0.0
     boxes = detector.detect(arr)
     if not boxes:
         return None, 0.0
     primary = boxes[0]
+    if min(primary.width, primary.height) < 20:
+        return None, 0.0
     area_ratio = float(primary.width * primary.height) / float(max(1, w * h))
     cropped = crop_face_with_margin(arr, primary, margin=margin)
     if min(cropped.shape[:2]) < 32:
@@ -1141,7 +1149,7 @@ def prepare_deepfake_v3_dataset(*, max_per_class: int = 4500, seed: int = 42) ->
     images_dir.mkdir(parents=True, exist_ok=True)
     seen_fps = _load_benchmark_fingerprints()
     bm_count = len(seen_fps)
-    detector = _ensure_yunet_detector()
+    detector = _ensure_face_detector()
     rows_out: list[dict[str, str]] = []
     sources: dict[str, dict[str, int]] = {}
 

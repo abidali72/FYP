@@ -224,3 +224,56 @@ def test_video_manipulation_without_faces_emits_unified_flagged_frame_thumbnails
         "/media/frames/11111111-1111-4111-8111-111111111111/"
     )
     assert (out_dir / result.flagged_frames[0].thumbnail_url.rsplit("/", 1)[-1]).is_file()
+
+
+def test_tiny_image_skips_bogus_face_damping_and_mediapipe_portrait_damping(
+    tmp_path: Path,
+) -> None:
+    """Tiny <64px imagery ignores phantom boxes while MediaPipe portraits damp skin FPs."""
+    cfg = VisionConfig()
+
+    # 1. Tiny 32x32 AI scene: a phantom face box must not run deepfake or damp manipulation=0.98.
+    tiny_img = make_synthetic_image(tmp_path / "tiny_ai.png", fmt="PNG", size=(32, 32))
+    phantom_det = _FixedDetector([FaceBox(x=4, y=4, width=20, height=20, score=0.90)])
+    svc_tiny = VisionService(
+        config=cfg,
+        manipulation_classifier=_FixedClassifier(_make_card("manipulation"), [0.02, 0.98]),
+        deepfake_classifier=_FixedClassifier(_make_card("deepfake"), [0.99, 0.01]),
+        face_detector=phantom_det,
+    )
+    res_tiny = svc_tiny.analyze(tiny_img, input_type=InputType.IMAGE)
+    assert res_tiny.deepfake is not None
+    assert res_tiny.deepfake.faces_detected == 0
+    assert res_tiny.visual_risk_score is not None and res_tiny.visual_risk_score >= 0.95
+
+    # 2. 224x224 portrait with tight BlazeFace box (36x36 = 0.0258 raw -> 0.0581 scaled) damps.
+    portrait_img = make_synthetic_image(tmp_path / "portrait.png", fmt="PNG", size=(224, 224))
+    mp_det = _FixedDetector([FaceBox(x=94, y=40, width=36, height=36, score=0.80)])
+    mp_det.metadata = ModelMetadata(
+        model_id="mediapipe-face-detector",
+        model_version="1.0.0",
+        runtime=ModelRuntime.ONNX,
+        calibrated=False,
+        is_baseline=True,
+    )
+    svc_portrait = VisionService(
+        config=cfg,
+        manipulation_classifier=_FixedClassifier(_make_card("manipulation"), [0.05, 0.95]),
+        deepfake_classifier=_FixedClassifier(_make_card("deepfake"), [0.98, 0.02]),
+        face_detector=mp_det,
+    )
+    res_portrait = svc_portrait.analyze(portrait_img, input_type=InputType.IMAGE)
+    assert res_portrait.deepfake is not None
+    assert res_portrait.deepfake.faces_detected == 1
+    assert res_portrait.visual_risk_score is not None and res_portrait.visual_risk_score < 0.25
+
+    # 3. Authentic portrait with clean manip=0.02 and borderline df=0.67 stays below 0.50 risk.
+    svc_borderline = VisionService(
+        config=cfg,
+        manipulation_classifier=_FixedClassifier(_make_card("manipulation"), [0.98, 0.02]),
+        deepfake_classifier=_FixedClassifier(_make_card("deepfake"), [0.33, 0.67]),
+        face_detector=mp_det,
+    )
+    res_borderline = svc_borderline.analyze(portrait_img, input_type=InputType.IMAGE)
+    assert res_borderline.visual_risk_score is not None
+    assert res_borderline.visual_risk_score < 0.50

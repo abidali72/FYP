@@ -57,6 +57,23 @@ def _render_markdown_summary(report: dict[str, Any]) -> str:
                 f"{report['selective']['selective_accuracy']}",
             ]
         )
+    elif report.get("task") == "media_bias":
+        per_class = report["raw_metrics"].get("per_class") or {}
+        if per_class:
+            lines.extend(
+                [
+                    "",
+                    "## Per-Slant Metrics",
+                    "",
+                    "| Slant | Precision | Recall | F1 | Support |",
+                    "| --- | --- | --- | --- | --- |",
+                ]
+            )
+            for slant_label, stats in per_class.items():
+                lines.append(
+                    f"| `{slant_label}` | {stats.get('precision')} | {stats.get('recall')} "
+                    f"| {stats.get('f1')} | {stats.get('support')} |"
+                )
     return "\n".join(lines) + "\n"
 
 

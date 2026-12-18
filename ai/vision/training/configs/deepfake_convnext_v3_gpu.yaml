@@ -1,4 +1,4 @@
-# Next-Gen v3 GPU deepfake & synthetic-face detector on ConvNeXt-Tiny aligned with YuNet face crops.
+# Next-Gen v3 GPU deepfake & synthetic-face detector on ConvNeXt-Tiny aligned with MediaPipe face crops.
 # Combines face-swap pairs (Sowaiba01/Deepfake), modern deepfake sets (dappai/Deepfake-vs-Real-v2),
 # YuNet-cropped Flux/Sora-2/Veo-3/GenAI faces, and authentic portrait hard negatives (FFHQ-512 & real photos),
 # strictly grouped by source identity / video stem across train/valid/test splits.

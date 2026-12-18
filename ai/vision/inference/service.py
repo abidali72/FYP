@@ -454,19 +454,32 @@ class VisionService:
                 frame_crop_slices: list[tuple[SampledFrame, int, int]] = []
                 total_faces = 0
 
+                detector_id = self._face_detector.metadata.model_id
                 for frame in frames:
-                    boxes = self._face_detector.detect(frame.rgb_array)
                     start_idx = len(all_crops)
+                    if min(frame.width, frame.height) < 64:
+                        frame_crop_slices.append((frame, start_idx, len(all_crops)))
+                        continue
+                    boxes = self._face_detector.detect(frame.rgb_array)
                     frame_area = float(max(1, frame.width * frame.height))
                     for box in boxes:
-                        area_ratio = float(box.width * box.height) / frame_area
-                        if max_face_area_ratio is None or area_ratio > max_face_area_ratio:
-                            max_face_area_ratio = area_ratio
+                        if min(box.width, box.height) < 20:
+                            continue
                         if (
                             self._deepfake.card.model_id == "vit-deepfake-vs-real-baseline"
                             and min(box.width, box.height) < 64
                         ):
                             continue
+                        if detector_id == "mediapipe-face-detector":
+                            # BlazeFace emits tight inner-face squares; scale to outer head framing
+                            # to match the 0.05 portrait prominence boundary cleanly.
+                            eff_w = min(float(frame.width), box.width * 1.5)
+                            eff_h = min(float(frame.height), box.height * 1.5)
+                            area_ratio = (eff_w * eff_h) / frame_area
+                        else:
+                            area_ratio = float(box.width * box.height) / frame_area
+                        if max_face_area_ratio is None or area_ratio > max_face_area_ratio:
+                            max_face_area_ratio = area_ratio
                         crop = crop_face_with_margin(
                             frame.rgb_array,
                             box,

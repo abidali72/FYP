@@ -35,6 +35,10 @@ def test_colab_notebooks_are_valid_and_reference_existing_files() -> None:
             "".join(cell.get("source") or []) for cell in cells if isinstance(cell, dict)
         )
         assert "protobuf>=7.36.1" not in joined, f"{nb_path.name} has broken protobuf pin"
+        if "sentencepiece" in joined:
+            assert "sentencepiece>=0.2.0,<0.2.3" in joined, (
+                f"{nb_path.name} must pin sentencepiece<0.2.3 for protobuf<7.0 compatibility"
+            )
 
         referenced_paths = set(_REF_PATH_RE.findall(joined))
         assert referenced_paths, f"{nb_path.name} should reference repo scripts or configs"
@@ -223,3 +227,302 @@ def test_register_colab_models_prefers_v3_over_v2(tmp_path: Path) -> None:
 
     outcomes = register_colab_models(registry_path=registry_path, auto_discover=True)
     assert outcomes["vision_deepfake"][0] == "convnext-tiny-deepfake-v3-gpu"
+
+
+def _write_synthetic_nlp_dir(
+    mdir: Path,
+    *,
+    model_id: str,
+    license_str: str = "Apache-2.0 / MIT",
+) -> None:
+    mdir.mkdir(parents=True, exist_ok=True)
+    (mdir / "model.safetensors").write_bytes(f"weights-{model_id}".encode())
+    (mdir / "eval_test.json").write_text('{"accuracy": 0.72}', encoding="utf-8")
+    NLPModelCard(
+        model_id=model_id,
+        version="4.0.0",
+        task="credibility",
+        base_model="microsoft/deberta-v3-base",
+        labels=["reliable", "fake"],
+        label_polarity={"reliable": "reliable", "fake": "fake"},
+        max_length=256,
+        temperature=1.2,
+        calibrated=True,
+        is_baseline=False,
+        training_datasets=["liar2", "pubhealth", "intel"],
+        license=license_str,
+        created_at=datetime.now(UTC),
+    ).save(mdir)
+
+
+def test_register_colab_models_prefers_commercial_deberta_folder(tmp_path: Path) -> None:
+    """auto_discover prefers commercial DeBERTa v4 and defaults commercial_use_approved=False."""
+    artifacts = tmp_path / "model_artifacts"
+    registry_path = artifacts / "registry.yaml"
+
+    _write_synthetic_nlp_dir(
+        artifacts / "nlp" / "deberta-v3-base-credibility-v4",
+        model_id="deberta-v3-base-credibility-v4",
+        license_str="Research only",
+    )
+    _write_synthetic_nlp_dir(
+        artifacts / "nlp" / "deberta-v3-base-credibility-commercial-v4",
+        model_id="deberta-v3-base-credibility-commercial-v4",
+        license_str="MIT / Apache-2.0 / CDLA-Permissive-2.0",
+    )
+
+    outcomes = register_colab_models(registry_path=registry_path, auto_discover=True)
+    assert outcomes["nlp_credibility"][0] == "deberta-v3-base-credibility-commercial-v4"
+    loaded = ModelRegistry.load(registry_path)
+    entry = loaded.get("nlp_credibility")
+    assert entry is not None and entry.commercial_use_approved is False
+
+
+def test_register_colab_models_commercial_flag_requires_dataset_audit(
+    tmp_path: Path,
+) -> None:
+    """commercial_nlp_credibility=True enforces verified dataset_audit.json before approving."""
+    import pytest
+
+    artifacts = tmp_path / "model_artifacts"
+    registry_path = artifacts / "registry.yaml"
+    comm_dir = artifacts / "nlp" / "deberta-v3-base-credibility-commercial-v4"
+    _write_synthetic_nlp_dir(
+        comm_dir,
+        model_id="deberta-v3-base-credibility-commercial-v4",
+    )
+
+    with pytest.raises(ValueError, match="dataset_audit.json"):
+        register_colab_models(
+            registry_path=registry_path,
+            nlp_credibility=comm_dir,
+            commercial_nlp_credibility=True,
+        )
+
+    (comm_dir / "dataset_audit.json").write_text(
+        json.dumps({"commercial_license_verified": True}),
+        encoding="utf-8",
+    )
+    register_colab_models(
+        registry_path=registry_path,
+        nlp_credibility=comm_dir,
+        commercial_nlp_credibility=True,
+    )
+    entry = ModelRegistry.load(registry_path).get("nlp_credibility")
+    assert entry is not None and entry.commercial_use_approved is True
+
+
+def test_build_promotion_check_gates(tmp_path: Path) -> None:
+    """Promotion gates enforce macro-F1 improvement, no split regression, ECE, and probe parity."""
+    from scripts.colab_train_nlp_v4 import build_promotion_check, render_promotion_markdown
+
+    def _write_eval(
+        directory: Path,
+        filename: str,
+        *,
+        model_id: str,
+        macro_f1: float,
+        roc_auc: float | None = 0.75,
+        ece: float = 0.06,
+    ) -> None:
+        directory.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "model_id": model_id,
+            "polarity_metrics": {"macro_f1": macro_f1},
+            "raw_metrics": {"macro_f1": macro_f1},
+            "roc_auc_fake": roc_auc,
+            "ece": ece,
+            "selective": {"coverage": 0.70, "selective_accuracy": 0.78},
+        }
+        (directory / filename).write_text(json.dumps(payload), encoding="utf-8")
+
+    def _write_probe(directory: Path, *, model_id: str, decisive_correct: int) -> None:
+        (directory / "probe_report.json").write_text(
+            json.dumps(
+                {
+                    "model_id": model_id,
+                    "total_cases": 7,
+                    "decisive_correct_count": decisive_correct,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    base_dir = tmp_path / "baseline"
+    _write_eval(
+        base_dir, "eval_test.json", model_id="electra-v4", macro_f1=0.68, roc_auc=0.75, ece=0.07
+    )
+    _write_eval(
+        base_dir,
+        "eval_liar2_test.json",
+        model_id="electra-v4",
+        macro_f1=0.61,
+        roc_auc=0.69,
+        ece=0.08,
+    )
+    _write_probe(base_dir, model_id="electra-v4", decisive_correct=5)
+
+    good_dir = tmp_path / "good_cand"
+    _write_eval(
+        good_dir, "eval_test.json", model_id="deberta-v4", macro_f1=0.72, roc_auc=0.80, ece=0.05
+    )
+    _write_eval(
+        good_dir,
+        "eval_liar2_test.json",
+        model_id="deberta-v4",
+        macro_f1=0.63,
+        roc_auc=0.71,
+        ece=0.06,
+    )
+    _write_probe(good_dir, model_id="deberta-v4", decisive_correct=6)
+
+    good_check = build_promotion_check(good_dir, base_dir)
+    assert good_check["recommend_promotion"] is True
+    assert good_check["baseline_model_id"] == "electra-v4"
+    assert good_check["candidate_model_id"] == "deberta-v4"
+    assert "RECOMMENDED" in render_promotion_markdown(good_check)
+
+    low_probe_dir = tmp_path / "low_probe"
+    _write_eval(
+        low_probe_dir,
+        "eval_test.json",
+        model_id="deberta-v4",
+        macro_f1=0.72,
+        roc_auc=0.80,
+        ece=0.05,
+    )
+    _write_eval(
+        low_probe_dir,
+        "eval_liar2_test.json",
+        model_id="deberta-v4",
+        macro_f1=0.63,
+        roc_auc=0.71,
+        ece=0.06,
+    )
+    _write_probe(low_probe_dir, model_id="deberta-v4", decisive_correct=4)
+    assert build_promotion_check(low_probe_dir, base_dir)["recommend_promotion"] is False
+
+    regressed_dir = tmp_path / "regressed"
+    _write_eval(
+        regressed_dir,
+        "eval_test.json",
+        model_id="deberta-v4",
+        macro_f1=0.72,
+        roc_auc=0.80,
+        ece=0.05,
+    )
+    _write_eval(
+        regressed_dir,
+        "eval_liar2_test.json",
+        model_id="deberta-v4",
+        macro_f1=0.59,
+        roc_auc=0.71,
+        ece=0.06,
+    )
+    _write_probe(regressed_dir, model_id="deberta-v4", decisive_correct=6)
+    assert build_promotion_check(regressed_dir, base_dir)["recommend_promotion"] is False
+
+
+def test_commercial_media_bias_config_mapper_and_registration(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    """Apache-2.0 media-bias config validates, maps 0/1/2 cleanly, and gates approval."""
+    import pytest
+
+    from ai.nlp.training.config import load_training_config
+    from ai.nlp.training.prepare_commercial_media_bias_dataset import (
+        map_article_bias_rows,
+        resolve_bias_label,
+    )
+    from scripts.register_colab_models import register_colab_models
+
+    monkeypatch.setenv("ALLOW_TEST_MODEL_LOAD", "1")
+    cfg = load_training_config(
+        REPO_ROOT
+        / "ai"
+        / "nlp"
+        / "training"
+        / "configs"
+        / "media_bias_commercial_v1_distilroberta_gpu.yaml"
+    )
+    assert cfg.task == "media_bias"
+    assert cfg.model_id == "distilroberta-media-bias-commercial-v1"
+    assert cfg.base_model == "distilbert/distilroberta-base"
+    assert cfg.labels == ["left", "center", "right"]
+
+    assert resolve_bias_label({"bias": 0, "bias_text": 0}) == "left"
+    assert resolve_bias_label({"bias": 1, "bias_text": 2}) == "center"
+    assert resolve_bias_label({"bias": 2, "bias_text": 1}) == "right"
+
+    long_body = " ".join(["economic policy legislation congress budget debate"] * 4)
+    sample_rows = [
+        {"ID": "1", "title": "Left report", "content": long_body, "bias": 0, "source": "Politico"},
+        {
+            "ID": "2",
+            "title": "Center report",
+            "content": long_body + " extra",
+            "bias": 1,
+            "source": "NPR",
+        },
+        {
+            "ID": "3",
+            "title": "Right report",
+            "content": long_body + " more",
+            "bias": 2,
+            "source": "Fox",
+        },
+        {
+            "ID": "4",
+            "title": "Too short",
+            "content": "five short words",
+            "bias": 0,
+            "source": "Politico",
+        },
+    ]
+    mapped, counts = map_article_bias_rows(sample_rows, split_name="train", max_per_class=5)
+    assert {ex.label for ex in mapped} == {"left", "center", "right"}
+    assert len(mapped) == 3
+    assert counts["Politico"] == 1
+
+    artifacts = tmp_path / "model_artifacts"
+    registry_path = artifacts / "registry.yaml"
+    bias_dir = artifacts / "nlp" / "distilroberta-media-bias-commercial-v1"
+    bias_dir.mkdir(parents=True)
+    (bias_dir / "model.safetensors").write_bytes(b"synthetic-bias-weights")
+    (bias_dir / "eval_test.json").write_text('{"accuracy": 0.78}', encoding="utf-8")
+    NLPModelCard(
+        model_id="distilroberta-media-bias-commercial-v1",
+        version="1.0.0",
+        task="media_bias",
+        base_model="distilbert/distilroberta-base",
+        labels=["left", "center", "right"],
+        label_slant={"left": "left", "center": "center", "right": "right"},
+        max_length=256,
+        temperature=1.1,
+        calibrated=True,
+        is_baseline=False,
+        training_datasets=["siddharthmb/article-bias-prediction-media-splits (Apache-2.0)"],
+        license="Apache-2.0",
+        created_at=datetime.now(UTC),
+    ).save(bias_dir)
+
+    with pytest.raises(ValueError, match="dataset_audit.json"):
+        register_colab_models(
+            registry_path=registry_path,
+            auto_discover=True,
+            commercial_nlp_media_bias=True,
+        )
+
+    (bias_dir / "dataset_audit.json").write_text(
+        json.dumps({"commercial_license_verified": True}),
+        encoding="utf-8",
+    )
+    outcomes = register_colab_models(
+        registry_path=registry_path,
+        auto_discover=True,
+        commercial_nlp_media_bias=True,
+    )
+    assert outcomes["nlp_media_bias"][0] == "distilroberta-media-bias-commercial-v1"
+    entry = ModelRegistry.load(registry_path).get("nlp_media_bias")
+    assert entry is not None and entry.commercial_use_approved is True

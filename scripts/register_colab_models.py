@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -22,6 +23,8 @@ def register_colab_models(
     auto_discover: bool = False,
     allow_unevaluated_bias: bool = False,
     commercial_vision: bool = True,
+    commercial_nlp_credibility: bool = False,
+    commercial_nlp_media_bias: bool = False,
 ) -> dict[str, tuple[str, str]]:
     """Validate, register, and SHA-256 verify trained Colab artifacts."""
     from ai.base.fetch import locate_weights_file, verify_present_models
@@ -42,16 +45,22 @@ def register_colab_models(
     artifacts_root = resolved_registry.parent
 
     if auto_discover:
-        candidates_nlp_cred = artifacts_root / "nlp" / "deberta-v3-base-credibility-v4"
-        if (
-            nlp_credibility is None
-            and find_nlp_weights(candidates_nlp_cred) is not None
-            and (candidates_nlp_cred / "eval_test.json").is_file()
-        ):
-            nlp_credibility = candidates_nlp_cred
+        if nlp_credibility is None:
+            for name in (
+                "deberta-v3-base-credibility-commercial-v4",
+                "deberta-v3-base-credibility-v4",
+            ):
+                cand = artifacts_root / "nlp" / name
+                if find_nlp_weights(cand) is not None and (cand / "eval_test.json").is_file():
+                    nlp_credibility = cand
+                    break
 
         if nlp_media_bias is None:
-            for name in ("bert-base-cased-media-bias-3way", "political-bias-bert"):
+            for name in (
+                "distilroberta-media-bias-commercial-v1",
+                "bert-base-cased-media-bias-3way",
+                "political-bias-bert",
+            ):
                 cand = artifacts_root / "nlp" / name
                 has_eval = (cand / "eval_test.json").is_file() or (
                     allow_unevaluated_bias and name == "political-bias-bert"
@@ -102,6 +111,31 @@ def register_colab_models(
             raise FileNotFoundError(f"No model weights found in '{model_dir}'.")
         return weights
 
+    def _verify_commercial_audit(target_dir: Path, flag_name: str) -> None:
+        audit_path = Path(target_dir) / "dataset_audit.json"
+        if not audit_path.is_file():
+            raise ValueError(
+                f"Cannot mark '{target_dir}' commercially approved without "
+                f"'{audit_path.name}' verifying dataset commercial licenses."
+            )
+        try:
+            audit_payload = json.loads(audit_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError(f"Failed to read '{audit_path}': {exc}") from exc
+        if (
+            not isinstance(audit_payload, dict)
+            or audit_payload.get("commercial_license_verified") is not True
+        ):
+            raise ValueError(
+                f"Refusing {flag_name}: '{audit_path}' must record "
+                "commercial_license_verified: true."
+            )
+
+    if commercial_nlp_credibility and nlp_credibility is not None:
+        _verify_commercial_audit(nlp_credibility, "--commercial-nlp-credibility")
+    if commercial_nlp_media_bias and nlp_media_bias is not None:
+        _verify_commercial_audit(nlp_media_bias, "--commercial-nlp-media-bias")
+
     for role, target in (
         ("nlp_credibility", nlp_credibility),
         ("nlp_loaded_language", nlp_loaded_language),
@@ -114,6 +148,9 @@ def register_colab_models(
             model_dir=target,
             registry_path=resolved_registry,
             allow_unevaluated=False,
+            commercial_use_approved=(
+                commercial_nlp_credibility if role == "nlp_credibility" else False
+            ),
         )
         registered[role] = (entry.model_id, entry.weights_sha256 or "")
 
@@ -124,6 +161,7 @@ def register_colab_models(
             model_dir=nlp_media_bias,
             registry_path=resolved_registry,
             allow_unevaluated=allow_unevaluated_bias,
+            commercial_use_approved=commercial_nlp_media_bias,
         )
         registered["nlp_media_bias"] = (entry.model_id, entry.weights_sha256 or "")
 
@@ -152,6 +190,10 @@ def register_colab_models(
     # Ensure commercial_use_approved=False on non-commercial NLP entries explicitly.
     registry = ModelRegistry.load(resolved_registry)
     for role in ("nlp_credibility", "nlp_media_bias", "nlp_loaded_language"):
+        if role == "nlp_credibility" and commercial_nlp_credibility:
+            continue
+        if role == "nlp_media_bias" and commercial_nlp_media_bias:
+            continue
         if role in registered:
             existing: RegistryEntry | None = registry.get(role)
             if existing is not None and existing.commercial_use_approved:
@@ -196,6 +238,22 @@ def main() -> None:
         default=True,
         help="Mark Vision entries as commercial_use_approved (default True).",
     )
+    parser.add_argument(
+        "--commercial-nlp-credibility",
+        action="store_true",
+        help=(
+            "Mark nlp_credibility as commercial_use_approved after explicit rights review "
+            "(docs/RIGHTS_REVIEW.md) and verified dataset_audit.json."
+        ),
+    )
+    parser.add_argument(
+        "--commercial-nlp-media-bias",
+        action="store_true",
+        help=(
+            "Mark nlp_media_bias as commercial_use_approved after explicit rights review "
+            "(docs/RIGHTS_REVIEW.md) and verified dataset_audit.json."
+        ),
+    )
     args = parser.parse_args()
 
     outcomes = register_colab_models(
@@ -208,6 +266,8 @@ def main() -> None:
         auto_discover=args.auto_discover,
         allow_unevaluated_bias=args.allow_unevaluated_bias,
         commercial_vision=args.commercial_vision,
+        commercial_nlp_credibility=args.commercial_nlp_credibility,
+        commercial_nlp_media_bias=args.commercial_nlp_media_bias,
     )
     print("\nRegistered & SHA-256 verified models:")
     for role, (model_id, digest) in outcomes.items():

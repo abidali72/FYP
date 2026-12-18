@@ -1,0 +1,51 @@
+# Commercial-clean 3-way ideological media bias classifier (left / center / right).
+# Uses distilbert/distilroberta-base (Apache-2.0) and the media-source-disjoint
+# siddharthmb/article-bias-prediction-media-splits corpus (Apache-2.0).
+
+task: media_bias
+model_id: distilroberta-media-bias-commercial-v1
+version: "1.0.0"
+base_model: distilbert/distilroberta-base
+
+dataset:
+  loader: generic
+  label_scheme: BIAS_3WAY
+  train_path: datasets/processed/media_bias_commercial_v1/train.tsv
+  valid_path: datasets/processed/media_bias_commercial_v1/valid.tsv
+  test_path: datasets/processed/media_bias_commercial_v1/test.tsv
+  text_field: text
+  label_field: label
+  split_field: split
+  id_field: id
+  source_dataset: media_bias_commercial_v1
+
+labels:
+  - left
+  - center
+  - right
+
+label_slant:
+  left: left
+  center: center
+  right: right
+
+max_length: 256
+batch_size: 16
+gradient_accumulation_steps: 2
+eval_batch_size: 32
+epochs: 4
+learning_rate: 2.0e-5
+weight_decay: 0.01
+warmup_ratio: 0.08
+grad_clip: 1.0
+label_smoothing: 0.03
+use_amp: true
+freeze_encoder_layers: 0
+seed: 42
+class_weighting: true
+early_stopping_patience: 2
+device: auto
+
+license: "Apache-2.0 base (distilbert/distilroberta-base); Apache-2.0 dataset (siddharthmb/article-bias-prediction-media-splits)"
+training_datasets:
+  - siddharthmb/article-bias-prediction-media-splits (Apache-2.0, media-source-disjoint 3-way splits)

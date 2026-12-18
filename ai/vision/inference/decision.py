@@ -313,7 +313,7 @@ def aggregate_vision_result(
 
         # Disjunctive aggregation: deepfake faces on authentic backgrounds OR
         # AI-generated wider scenes should not be halved by a low partner score.
-        if d_score >= 0.65:
+        if d_score >= 0.72 or (d_score >= 0.65 and m_score >= 0.15):
             visual_risk_score = round(max(visual_risk_score, 0.85 * d_score + 0.15 * m_score), 4)
             overall_conf = round(max(overall_conf, min(1.0, d_conf * 0.9)), 4)
         elif m_score >= 0.82 and (max_face_area_ratio is None or max_face_area_ratio < 0.05):
@@ -322,7 +322,7 @@ def aggregate_vision_result(
         elif max_face_area_ratio is not None and max_face_area_ratio >= 0.05 and d_score < 0.45:
             # Portrait framing often triggers whole-image smooth-skin false alarms;
             # weight the face-specific deepfake detector higher when it sees an authentic face.
-            visual_risk_score = round(min(visual_risk_score, 0.30 * m_score + 0.70 * d_score), 4)
+            visual_risk_score = round(min(visual_risk_score, 0.15 * m_score + 0.85 * d_score), 4)
 
     if ai_metadata_found:
         visual_risk_score = round(max(visual_risk_score, 0.88), 4)

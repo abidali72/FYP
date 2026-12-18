@@ -453,3 +453,92 @@ def test_prepare_commercial_v4_dataset_filters_noise_and_deduplicates(
     assert "Modified OUTPUT" not in train_txt
     assert "Held out liar test claim must never enter train" not in train_txt
     assert (nlp_ind / "pubhealth_test.tsv").is_file()
+
+
+def test_commercial_media_bias_train_calibrate_evaluate_and_register_smoke(
+    tiny_classifier_factory,
+    tmp_path: Path,
+) -> None:
+    """Offline 3-way media_bias workflow trains, calibrates, evaluates, and approves cleanly."""
+    from shared.contracts.enums import BiasSlant
+
+    base_dir = tiny_classifier_factory(
+        task="media_bias",
+        labels=["left", "center", "right"],
+        label_slant={
+            "left": BiasSlant.LEFT,
+            "center": BiasSlant.CENTER,
+            "right": BiasSlant.RIGHT,
+        },
+    )
+    bias_tsv = tmp_path / "media_bias.tsv"
+    rows = [
+        ("b1", "Officials in Geneva confirmed budget policy study data today.", "left", "train"),
+        (
+            "b2",
+            "Sources announced verified economic legislation data yesterday.",
+            "center",
+            "train",
+        ),
+        ("b3", "Confirmed report shows downtown city election data tonight.", "right", "train"),
+        ("b4", "Minister announced policy study across downtown city yesterday.", "left", "train"),
+        ("b5", "Official report confirmed emergency reserves data today.", "center", "train"),
+        ("b6", "Breaking post across media stated election study tonight.", "right", "train"),
+        ("bv1", "Officials in London confirmed budget policy study today.", "left", "valid"),
+        ("bv2", "Sources in Paris confirmed verified report data yesterday.", "center", "valid"),
+        ("bv3", "Minister announced downtown city election study tonight.", "right", "valid"),
+        ("bt1", "Confirmed budget study in Geneva shows policy data today.", "left", "test"),
+        ("bt2", "Official economic study confirmed verified data yesterday.", "center", "test"),
+        ("bt3", "Breaking media post stated downtown election data tonight.", "right", "test"),
+    ]
+    with bias_tsv.open("w", encoding="utf-8") as handle:
+        handle.write("id\ttext\tlabel\tsplit\n")
+        for row_id, text, lbl, split_name in rows:
+            handle.write(f"{row_id}\t{text}\t{lbl}\t{split_name}\n")
+
+    out_dir = tmp_path / "bias_out"
+    cfg = TrainingConfig(
+        task="media_bias",
+        model_id="smoke-commercial-media-bias",
+        version="1.0.0",
+        base_model=str(base_dir),
+        dataset=DatasetConfig(
+            loader="generic",
+            label_scheme="BIAS_3WAY",
+            train_path=bias_tsv,
+            split_field="split",
+            source_dataset="siddharthmb_apache2",
+        ),
+        labels=["left", "center", "right"],
+        label_slant={
+            "left": BiasSlant.LEFT,
+            "center": BiasSlant.CENTER,
+            "right": BiasSlant.RIGHT,
+        },
+        max_length=32,
+        batch_size=3,
+        eval_batch_size=4,
+        epochs=1,
+        device="cpu",
+        output_dir=out_dir,
+        license="Apache-2.0",
+        training_datasets=["siddharthmb/article-bias-prediction-media-splits (Apache-2.0)"],
+    )
+
+    saved_dir = train_from_config(cfg)
+    assert NLPModelCard.load(saved_dir).task == "media_bias"
+    cal_path = calibrate_model(saved_dir, cfg, split="valid")
+    assert cal_path.is_file()
+    eval_json, eval_md = evaluate_model(saved_dir, cfg, split="test", threshold=0.50)
+    assert eval_json.is_file() and eval_md.is_file()
+    assert "Per-Slant Metrics" in eval_md.read_text(encoding="utf-8")
+
+    reg_path = tmp_path / "registry.yaml"
+    entry = register_artifact(
+        role="nlp_media_bias",
+        model_dir=saved_dir,
+        registry_path=reg_path,
+        commercial_use_approved=True,
+    )
+    assert entry.commercial_use_approved is True
+    assert ModelRegistry.load(reg_path).get("nlp_media_bias") is not None
