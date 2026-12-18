@@ -6,10 +6,15 @@ from pathlib import Path
 from ai.vision.config import VisionConfig
 from ai.vision.models.model_card import VisionModelCard
 from ai.vision.preprocessing.forensics import has_ai_generation_metadata
-from ai.vision.video.aggregator import build_flagged_frames, pool_frame_scores
+from ai.vision.video.aggregator import (
+    build_flagged_frames,
+    pool_frame_risk_and_confidence,
+    pool_frame_scores,
+)
 from shared.contracts.base import LOW_CONFIDENCE_THRESHOLD
 from shared.contracts.common import ModelMetadata
-from shared.contracts.enums import ModuleStatus, RiskTier
+from shared.contracts.enums import ErrorCode, ModuleStatus, RiskTier
+from shared.contracts.errors import ErrorDetail
 from shared.contracts.vision import (
     DeepfakePrediction,
     ELAArtifact,
@@ -44,20 +49,17 @@ def score_to_risk_tier(
     return RiskTier.LOW
 
 
-def _frame_risk_and_confidence(
+def _frame_risk(
     probs: Sequence[float],
     card: VisionModelCard,
     positive_polarity: str,
-) -> tuple[float, float]:
+) -> float:
     p_pos = sum(
         min(1.0, max(0.0, float(prob)))
         for label, prob in zip(card.labels, probs, strict=True)
         if card.label_polarity[label] == positive_polarity
     )
-    p_pos = min(1.0, max(0.0, p_pos))
-    p_neg = 1.0 - p_pos
-    confidence = min(1.0, max(0.0, abs(p_pos - p_neg)))
-    return p_pos, confidence
+    return min(1.0, max(0.0, p_pos))
 
 
 def manipulation_decision(
@@ -71,23 +73,12 @@ def manipulation_decision(
     if not frame_probs:
         return ManipulationPrediction(status=ModuleStatus.MISSING_RESULTS)
 
-    scored = [_frame_risk_and_confidence(probs, card, "manipulated") for probs in frame_probs]
-    raw_scores = [item[0] for item in scored]
-    confs = [item[1] for item in scored]
-
+    raw_scores = [_frame_risk(probs, card, "manipulated") for probs in frame_probs]
     method = config.video_aggregation if is_video else "single_image"
-    manip_score = pool_frame_scores(
+    manip_score, confidence = pool_frame_risk_and_confidence(
         raw_scores,
         method=method,
         top_k=config.top_k_frames,
-    )
-    confidence = (
-        round(sum(confs) / float(len(confs)), 4)
-        if not is_video
-        else round(
-            pool_frame_scores(confs, method=method, top_k=config.top_k_frames),
-            4,
-        )
     )
     status = (
         ModuleStatus.SUCCESS
@@ -143,18 +134,13 @@ def deepfake_decision(
         )
 
     per_frame_scores: list[tuple[SampledFrame, float]] = []
-    per_frame_confs: list[float] = []
 
     for frame, face_probs_list in frame_face_probs:
         if not face_probs_list:
             continue
-        face_scored = [
-            _frame_risk_and_confidence(probs, card, "deepfake") for probs in face_probs_list
-        ]
         # Per-frame risk uses the highest-risk detected face in that frame.
-        best_score, best_conf = max(face_scored, key=lambda pair: pair[0])
+        best_score = max(_frame_risk(probs, card, "deepfake") for probs in face_probs_list)
         per_frame_scores.append((frame, best_score))
-        per_frame_confs.append(best_conf)
 
     if not per_frame_scores:
         return DeepfakePrediction(
@@ -165,14 +151,10 @@ def deepfake_decision(
 
     method = config.video_aggregation if is_video else "single_image"
     scores_only = [pair[1] for pair in per_frame_scores]
-    agg_score = pool_frame_scores(
+    agg_score, confidence = pool_frame_risk_and_confidence(
         scores_only,
         method=method,
         top_k=config.top_k_frames,
-    )
-    confidence = round(
-        pool_frame_scores(per_frame_confs, method=method, top_k=config.top_k_frames),
-        4,
     )
     status = (
         ModuleStatus.SUCCESS
@@ -266,6 +248,11 @@ def aggregate_vision_result(
         return VisionResult(
             status=status,
             status_reason=reason,
+            error=(
+                ErrorDetail(code=ErrorCode.INFERENCE_FAILURE, message=reason, retryable=False)
+                if status == ModuleStatus.FAILURE
+                else None
+            ),
             confidence=None,
             model_meta=model_meta,
             sub_models=sub_models,
@@ -286,9 +273,7 @@ def aggregate_vision_result(
     ai_metadata_found = has_ai_generation_metadata(exif)
     out_warnings = list(warnings)
     if ai_metadata_found:
-        out_warnings.append(
-            "Explicit AI-generation or C2PA provenance metadata was found in image file metadata."
-        )
+        out_warnings.append("Image metadata contains AI-generation indicators.")
 
     has_manip = (
         manipulation.status in {ModuleStatus.SUCCESS, ModuleStatus.LOW_CONFIDENCE}

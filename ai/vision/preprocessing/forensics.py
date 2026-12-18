@@ -21,10 +21,10 @@ _EDITING_SOFTWARE_TOKENS = (
     "capcut",
 )
 
+_PROVENANCE_TOKENS = ("c2pa", "content credentials")
+
 _AI_GENERATION_METADATA_TOKENS = (
     "trainedalgorithmicmedia",
-    "c2pa",
-    "content credentials",
     "ai generated",
     "ai-generated",
     "made with ai",
@@ -187,12 +187,12 @@ def _decode_text_value(value: Any) -> str:
     return str(value)
 
 
-def _extract_container_ai_markers(
+def _extract_container_markers(
     path: Path,
     img: Any,
     text_blobs: list[str],
-) -> tuple[list[str], str | None]:
-    """Inspect image info chunks and bounded container headers for AI/C2PA provenance markers."""
+) -> tuple[list[str], bool, str | None]:
+    """Distinguish AI generation indicators from generic, unverified provenance tags."""
     collected: list[str] = list(text_blobs)
     info = getattr(img, "info", None) or {}
     fallback_software: str | None = None
@@ -220,7 +220,7 @@ def _extract_container_ai_markers(
         if fallback_software is None:
             fallback_software = "ComfyUI workflow metadata"
 
-    # Bounded raw scan (head + tail) for C2PA/JUMBF/XMP DigitalSourceType strings
+    # Bounded raw scan (head + tail) for C2PA/XMP DigitalSourceType strings
     try:
         file_size = path.stat().st_size
         with path.open("rb") as handle:
@@ -231,9 +231,7 @@ def _extract_container_ai_markers(
         raw_lower = raw_chunks.decode("latin-1", errors="ignore").lower()
         for token in (
             "trainedalgorithmicmedia",
-            "c2pa",
-            "jumbf",
-            "content credentials",
+            *_PROVENANCE_TOKENS,
             "made with ai",
             "chatgpt",
             "dall-e",
@@ -247,16 +245,15 @@ def _extract_container_ai_markers(
         pass
 
     joined = " ".join(collected).lower()
+    has_provenance = any(token in joined for token in _PROVENANCE_TOKENS)
     matched = [token for token in _AI_GENERATION_METADATA_TOKENS if token in joined]
-    # Deduplicate preserving discovery order
-    unique_matched = list(dict.fromkeys(matched))
-    if unique_matched and fallback_software is None:
-        fallback_software = _clean_str(f"AI/C2PA metadata ({unique_matched[0]})")
-    return unique_matched, fallback_software
+    if matched and fallback_software is None:
+        fallback_software = _clean_str(f"AI metadata ({matched[0]})")
+    return matched, has_provenance, fallback_software
 
 
 def has_ai_generation_metadata(exif: EXIFForensics | None) -> bool:
-    """Return True when EXIFForensics records explicit AI-generator or C2PA markers."""
+    """Return True for generation indicators, excluding generic provenance tags."""
     if exif is None:
         return False
     return any("AI-generation or C2PA" in note for note in exif.anomaly_notes)
@@ -281,11 +278,14 @@ def inspect_exif(path: Path) -> EXIFForensics:
             if sub_exif:
                 extra_blobs.append(_decode_text_value(sub_exif.get(0x9286)))
 
-            ai_markers, fallback_software = _extract_container_ai_markers(path, img, extra_blobs)
+            ai_markers, has_provenance, fallback_software = _extract_container_markers(
+                path, img, extra_blobs
+            )
             if software_tag is None and ai_markers and fallback_software is not None:
                 software_tag = fallback_software
 
-            if not exif and not ai_markers:
+            has_container_metadata = has_provenance or bool(ai_markers)
+            if not exif and not has_container_metadata:
                 return EXIFForensics(
                     status=ModuleStatus.SUCCESS,
                     exif_present=False,
@@ -325,7 +325,10 @@ def inspect_exif(path: Path) -> EXIFForensics:
                         altitude_meters=round(alt, 2) if alt is not None else None,
                     )
 
+            if has_provenance:
+                anomaly_notes.append("Content provenance marker found. Credentials unverified.")
             if ai_markers:
+                # Existing API and UI consumers recognize this prefix as a generator signal.
                 summary_tokens = ", ".join(ai_markers[:3])
                 anomaly_notes.append(
                     f"AI-generation or C2PA provenance metadata detected ({summary_tokens})."
@@ -337,7 +340,7 @@ def inspect_exif(path: Path) -> EXIFForensics:
                         f"Editing or media processing software tag detected: '{software_tag}'."
                     )
 
-            exif_present = bool(ai_markers) or any(
+            exif_present = has_container_metadata or any(
                 val is not None
                 for val in (
                     camera_make,

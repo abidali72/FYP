@@ -11,7 +11,7 @@ import numpy as np
 from ai.base.registry import ModelRegistry, RegistryError
 from ai.vision.config import VisionConfig
 from ai.vision.inference.decision import (
-    _frame_risk_and_confidence,
+    _frame_risk,
     aggregate_vision_result,
     deepfake_decision,
     manipulation_decision,
@@ -47,6 +47,23 @@ from shared.contracts.vision import (
     VisionResult,
 )
 from shared.interfaces.vision_service import SampledFrame
+
+
+def _predict_checked(
+    classifier: VisionClassifierProtocol, images: Sequence[np.ndarray]
+) -> list[list[float]]:
+    """Reject incomplete batches or invalid probabilities before scoring any frames."""
+    rows = classifier.predict_proba(images)
+    scores = np.asarray(rows, dtype=float)
+    if (
+        scores.shape != (len(images), len(classifier.card.labels))
+        or not np.isfinite(scores).all()
+        or (scores < 0).any()
+        or (scores > 1).any()
+        or not np.allclose(scores.sum(axis=1), 1.0, atol=0.01)
+    ):
+        raise RuntimeError("Invalid vision prediction")
+    return rows
 
 
 def _center_detail_crop(rgb_array: np.ndarray) -> np.ndarray:
@@ -231,16 +248,7 @@ class VisionService:
         frame = np.zeros((320, 320, 3), dtype=np.uint8)
         self._face_detector.detect(frame)
         for classifier in (self._manip, self._deepfake):
-            scores = np.asarray(classifier.predict_proba([frame]))
-            if (
-                scores.ndim != 2
-                or scores.shape[0] != 1
-                or scores.shape[1] < 2
-                or not np.isfinite(scores).all()
-                or (scores < 0).any()
-                or not np.isclose(scores.sum(), 1.0, atol=0.01)
-            ):
-                raise RuntimeError("Invalid vision prediction")
+            _predict_checked(classifier, [frame])
 
     def analyze(
         self,
@@ -380,7 +388,7 @@ class VisionService:
             try:
                 m_start = time.perf_counter()
                 frame_arrays = [frame.rgb_array for frame in frames]
-                manip_probs = [list(row) for row in self._manip.predict_proba(frame_arrays)]
+                manip_probs = _predict_checked(self._manip, frame_arrays)
                 manip_indices = [
                     idx
                     for idx, lbl in enumerate(self._manip.card.labels)
@@ -397,26 +405,26 @@ class VisionService:
                     if min(frame.height, frame.width) >= 448
                     and not _is_flat_graphic(frame.rgb_array)
                 ]
-                if hd_candidates and len(manip_probs) == len(frames):
+                if hd_candidates:
                     if is_video and len(hd_candidates) > 6:
                         hd_candidates.sort(key=lambda item: item[1], reverse=True)
                         hd_candidates = hd_candidates[:6]
                     crop_indices = [item[0] for item in hd_candidates]
                     crop_arrays = [_center_detail_crop(frames[i].rgb_array) for i in crop_indices]
-                    crop_probs = self._manip.predict_proba(crop_arrays)
-                    if len(crop_probs) == len(crop_indices):
-                        for pos, frame_idx in enumerate(crop_indices):
-                            manip_probs[frame_idx] = _blend_probs(
-                                manip_probs[frame_idx],
-                                crop_probs[pos],
-                                manip_indices,
-                            )
+                    crop_probs = _predict_checked(self._manip, crop_arrays)
+                    for pos, frame_idx in enumerate(crop_indices):
+                        manip_probs[frame_idx] = _blend_probs(
+                            manip_probs[frame_idx],
+                            crop_probs[pos],
+                            manip_indices,
+                        )
 
                 m_ms = int((time.perf_counter() - m_start) * 1000)
                 active_metas.append(self._manip.metadata.model_copy(update={"latency_ms": m_ms}))
                 for frame, probs in zip(frames, manip_probs, strict=True):
-                    f_score, _ = _frame_risk_and_confidence(probs, self._manip.card, "manipulated")
-                    manip_per_frame[frame.frame_index] = f_score
+                    manip_per_frame[frame.frame_index] = _frame_risk(
+                        probs, self._manip.card, "manipulated"
+                    )
 
                 manip_pred = manipulation_decision(
                     manip_probs,
@@ -448,11 +456,11 @@ class VisionService:
                 frames_evaluated=0,
             )
         else:
+            total_faces = 0
             try:
                 df_start = time.perf_counter()
                 all_crops: list[np.ndarray] = []
                 frame_crop_slices: list[tuple[SampledFrame, int, int]] = []
-                total_faces = 0
 
                 detector_id = self._face_detector.metadata.model_id
                 for frame in frames:
@@ -498,7 +506,7 @@ class VisionService:
                         frames_evaluated=sampled_count,
                     )
                 else:
-                    all_face_probs = self._deepfake.predict_proba(all_crops)
+                    all_face_probs = _predict_checked(self._deepfake, all_crops)
                     df_ms = int((time.perf_counter() - df_start) * 1000)
                     active_metas.append(
                         self._deepfake.metadata.model_copy(update={"latency_ms": df_ms})
@@ -511,8 +519,7 @@ class VisionService:
                         if not face_probs_list:
                             continue
                         best_df = max(
-                            _frame_risk_and_confidence(p, self._deepfake.card, "deepfake")[0]
-                            for p in face_probs_list
+                            _frame_risk(p, self._deepfake.card, "deepfake") for p in face_probs_list
                         )
                         df_per_frame[frame.frame_index] = best_df
 
@@ -531,7 +538,7 @@ class VisionService:
                 warnings.append("deepfake_inference_failed")
                 deepfake_pred = DeepfakePrediction(
                     status=ModuleStatus.FAILURE,
-                    faces_detected=0,
+                    faces_detected=total_faces,
                     frames_evaluated=sampled_count,
                 )
 
