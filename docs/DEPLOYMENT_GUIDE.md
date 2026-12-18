@@ -35,10 +35,10 @@ and move migration into a separate release task before using multiple replicas.
 - **Single host with Compose.** Set `PUBLIC_HOST` to the DNS hostname without a scheme or
   path. Direct its DNS to the host and allow ports 80 and 443 for [Caddy HTTPS](https://caddyserver.com/docs/automatic-https).
   Set `POSTGRES_PASSWORD` to a random URL-safe secret. Set the model sources above and run
-  `docker compose -f docker-compose.prod.yml up -d --build`. Only the frontend publishes ports.
+  `docker compose --env-file .env -f docker/docker-compose.prod.yml up -d --build`. Only the frontend publishes ports.
   Caddy must receive traffic directly. If the dedicated network conflicts with another network,
   change its subnet, proxy address and `FORWARDED_ALLOW_IPS` together. The worker starts after
-  API readiness. Run `docker compose -f docker-compose.prod.yml exec backend python ../scripts/create_workspace_account.py operator@example.org "Pilot"`
+  API readiness. Run `docker compose --env-file .env -f docker/docker-compose.prod.yml exec backend python ../scripts/create_workspace_account.py operator@example.org "Pilot"`
   with the real operator address to create the initial account interactively.
 - **Render API and Netlify site.** Review hosting costs, including PostgreSQL and the persistent
   media disk. Configure the proxy allowlist with the actual trusted ingress addresses.

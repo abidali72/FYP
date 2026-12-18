@@ -56,7 +56,7 @@ sentilliQ/
 ├── ai/                  # Domain-isolated AI packages (base, nlp, vision, ocr, geolocation, fusion)
 ├── backend/             # FastAPI service, SQLAlchemy ORM, Alembic migrations, pyproject.toml, backend tests
 ├── datasets/            # Gitignored raw/processed datasets + .gitkeep placeholders
-├── docker/              # Reserved containerization directory
+├── docker/              # Containerization files (Dockerfiles, Compose manifests, proxies, ignore files)
 ├── docs/                # Architecture, contracts, database guide, module specs, QA/test/bug/perf reports
 ├── frontend/            # React 18 + TypeScript + Vite + Tailwind + Leaflet SPA and Vitest suite
 ├── model_artifacts/     # Model registry manifest (registry.yaml), model cards/metrics, gitignored binaries
@@ -186,12 +186,12 @@ load when requested, so their first use may take longer.
 
 ```powershell
 # Development stack (PostgreSQL + backend + frontend behind nginx)
-docker compose -f docker-compose.dev.yml up --build
+docker compose -f docker/docker-compose.dev.yml up --build
 
 # Production requires the release prerequisites in docs/DEPLOYMENT_GUIDE.md.
 # Configure PUBLIC_HOST, POSTGRES_PASSWORD and the reviewed artifact sources first.
 $env:POSTGRES_PASSWORD = "YOUR_LOCAL_PASSWORD"
-docker compose -f docker-compose.prod.yml up -d --build
+docker compose --env-file .env -f docker/docker-compose.prod.yml up -d --build
 ```
 
 The [backend image](docker/backend.Dockerfile) runs Python 3.12, ffmpeg and Alembic.

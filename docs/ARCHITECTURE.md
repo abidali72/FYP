@@ -301,5 +301,5 @@ flowchart LR
     end
 ```
 
-- **Local Development**: Member 4 runs `frontend/` with Vite hot-reload (`USE_MOCK_AI=true` in Docker backend or MSW in browser). Members 1–3 run `docker-compose.dev.yml` with local volumes mounted for instant reload.
-- **Cloud Production**: `docker-compose.prod.yml` splits the stateless `api` container (fast HTTP response, low RAM) from the `worker` container (singleton ONNX models loaded in `4–8 GB` RAM) built from the exact same `backend.Dockerfile`, ensuring API responsiveness never degrades during heavy 300s video inference.
+- **Local Development**: Member 4 runs `frontend/` with Vite hot-reload (`USE_MOCK_AI=true` in Docker backend or MSW in browser). Members 1–3 run `docker/docker-compose.dev.yml` with local volumes mounted for instant reload.
+- **Cloud Production**: `docker/docker-compose.prod.yml` splits the stateless `api` container (fast HTTP response, low RAM) from the `worker` container (singleton ONNX models loaded in `4–8 GB` RAM) built from the exact same `backend.Dockerfile`, ensuring API responsiveness never degrades during heavy 300s video inference.

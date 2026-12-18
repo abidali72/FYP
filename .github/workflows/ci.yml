@@ -20,7 +20,7 @@ jobs:
           PUBLIC_HOST: qa.example.org
           POSTGRES_PASSWORD: ci-only
         run: |
-          docker compose -f docker-compose.prod.yml config --quiet
+          docker compose -f docker/docker-compose.prod.yml config --quiet
           docker run --rm -e PUBLIC_HOST -v "$PWD/docker/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile
 
   backend:

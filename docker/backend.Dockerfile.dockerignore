@@ -1,6 +1,7 @@
-# Build context exclusions — keep secrets, local state, and multi-hundred-MB
-# model binaries out of the production image. Weights are fetched and
-# SHA-256-verified at container start (see Dockerfile).
+# Build context exclusions for docker/backend.Dockerfile (requires Docker
+# BuildKit, enabled by default in Docker Engine 23+ and Docker Compose v2).
+# Keep secrets, local state, and multi-hundred-MB model binaries out of the
+# production image; weights are fetched and SHA-256-verified at container start.
 .git
 .github
 .vscode
