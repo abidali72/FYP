@@ -108,6 +108,7 @@ def run_probe_benchmark(
     """Load a local NLP checkpoint via ModelRegistry/NLPService and score probe cases."""
     from ai.base.registry import ModelRegistry, RegistryEntry, sha256_file
     from ai.nlp.config import NLPConfig
+    from ai.nlp.evaluation.fingerprint import samples_sha256
     from ai.nlp.inference.service import NLPService
     from ai.nlp.models.loader import find_weights_file
     from ai.nlp.models.model_card import NLPModelCard
@@ -184,6 +185,8 @@ def run_probe_benchmark(
         "calibrated": card.calibrated,
         "threshold": threshold,
         "total_cases": total,
+        "samples_sha256": samples_sha256((case.text, case.expected_verdict) for case in cases),
+        "weights_sha256": entry.weights_sha256,
         "decisive_count": decisive_total,
         "uncertain_count": uncertain_count,
         "decisive_correct_count": decisive_correct,

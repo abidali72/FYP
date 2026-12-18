@@ -3,10 +3,13 @@
 import argparse
 import json
 from collections import Counter
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
+from ai.nlp.datasets.schema import TextExample
+from ai.nlp.evaluation.fingerprint import samples_sha256
 from ai.nlp.evaluation.metrics import (
     binary_roc_auc,
     brier_score,
@@ -20,6 +23,7 @@ from ai.nlp.models.loader import load_sequence_classifier
 from ai.nlp.preprocessing.text import count_alphabetic_tokens
 from ai.nlp.training.config import TrainingConfig, load_training_config
 from ai.nlp.training.dataset_loader import load_training_splits
+from shared.constants import MIN_NLP_ALPHA_TOKENS
 
 
 def _length_bucket(token_count: int) -> str:
@@ -38,6 +42,7 @@ def _render_markdown_summary(report: dict[str, Any]) -> str:
         "",
         f"- **Evaluated at**: {report['evaluated_at']}",
         f"- **Samples**: {report['samples']}",
+        f"- **Evaluated pairs (SHA-256)**: `{report['samples_sha256']}`",
         f"- **Accuracy**: {report['raw_metrics']['accuracy']}",
         f"- **Macro-F1**: {report['raw_metrics']['macro_f1']}",
         f"- **Weighted-F1**: {report['raw_metrics']['weighted_f1']}",
@@ -55,6 +60,10 @@ def _render_markdown_summary(report: dict[str, Any]) -> str:
                 f"{report['selective']['coverage']}",
                 f"- **Selective Accuracy (@ {report['threshold']})**: "
                 f"{report['selective']['selective_accuracy']}",
+                f"- **Coverage after {MIN_NLP_ALPHA_TOKENS}-token floor**: "
+                f"{report['length_gated_selective']['coverage']}",
+                f"- **Selective accuracy after length floor**: "
+                f"{report['length_gated_selective']['selective_accuracy']}",
             ]
         )
     elif report.get("task") == "media_bias":
@@ -84,17 +93,25 @@ def evaluate_model(
     split: Literal["valid", "test"] = "test",
     threshold: float = 0.50,
     output_path: Path | None = None,
+    examples: Sequence[TextExample] | None = None,
+    expected_sha256: str | None = None,
 ) -> tuple[Path, Path]:
-    """Evaluate a local NLP checkpoint and write JSON + Markdown reports."""
+    """Evaluate a local checkpoint on a configured split or shared, prefiltered examples."""
+    if not 0.50 <= threshold <= 0.99:
+        raise ValueError("Decision confidence threshold must be in [0.50, 0.99].")
     resolved_dir = Path(model_dir).resolve()
     classifier = load_sequence_classifier(
         resolved_dir,
         device=config.device,
         batch_size=config.eval_batch_size,
+        expected_sha256=expected_sha256,
     )
     card = classifier.card
-    splits = load_training_splits(config)
-    examples = splits.valid if split == "valid" else splits.test
+    if card.task != config.task or card.label_polarity != config.label_polarity:
+        raise ValueError("Checkpoint task or label polarity disagrees with evaluation config.")
+    if examples is None:
+        splits = load_training_splits(config)
+        examples = splits.valid if split == "valid" else splits.test
     if not examples:
         raise ValueError(f"Evaluation split '{split}' is empty.")
 
@@ -114,6 +131,9 @@ def evaluate_model(
         "task": card.task,
         "split": split,
         "samples": len(examples),
+        "samples_sha256": samples_sha256((ex.text, ex.label) for ex in examples),
+        "label_polarity": card.label_polarity,
+        "weights_sha256": classifier.metadata.weights_sha256,
         "temperature": card.temperature,
         "calibrated": card.calibrated,
         "threshold": threshold,
@@ -132,6 +152,7 @@ def evaluate_model(
         y_pred_pol: list[int] = []
         p_fake_scores: list[float] = []
         margins: list[float] = []
+        length_gated_margins: list[float] = []
         verdict_counts: Counter[str] = Counter()
         correct_pol: list[bool] = []
         slice_buckets: dict[str, list[int]] = {
@@ -156,6 +177,9 @@ def evaluate_model(
             correct_pol.append(pred_pol == y_true_pol[idx])
 
             tok_count = count_alphabetic_tokens(ex.text)
+            length_gated_margins.append(
+                decision.confidence if tok_count >= MIN_NLP_ALPHA_TOKENS else 0.0
+            )
             slice_buckets[_length_bucket(tok_count)].append(idx)
 
         length_slices: dict[str, dict[str, Any]] = {}
@@ -178,6 +202,9 @@ def evaluate_model(
         report["roc_auc_fake"] = binary_roc_auc(y_true_pol, p_fake_scores)
         report["verdict_distribution"] = dict(verdict_counts)
         report["selective"] = selective_metrics(margins, correct_pol, threshold)
+        report["length_gated_selective"] = selective_metrics(
+            length_gated_margins, correct_pol, threshold
+        )
         report["length_slices"] = length_slices
 
     json_path = (
@@ -189,7 +216,7 @@ def evaluate_model(
     md_path = json_path.with_suffix(".md")
     md_path.write_text(_render_markdown_summary(report), encoding="utf-8")
 
-    if json_path.name not in card.metrics_files:
+    if json_path.parent == resolved_dir and json_path.name not in card.metrics_files:
         updated_card = card.model_copy(
             update={"metrics_files": [*card.metrics_files, json_path.name]}
         )

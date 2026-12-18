@@ -331,6 +331,8 @@ def test_prepare_commercial_v4_dataset_filters_noise_and_deduplicates(
                 ]
             )
 
+    # The synthetic TSV is smaller than the downloader's minimum cache size.
+    monkeypatch.setattr(comm_mod, "_fetch_liar2_train", lambda path: path)
     monkeypatch.setattr(
         comm_mod,
         "_load_pubhealth_splits",

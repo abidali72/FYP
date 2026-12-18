@@ -22,8 +22,8 @@ class LoadedSplits:
     leakage_counts: dict[str, int]
 
 
-def load_training_splits(config: TrainingConfig) -> LoadedSplits:
-    """Load dataset splits from TrainingConfig, deduplicate, and strip cross-split leakage."""
+def load_training_splits(config: TrainingConfig, *, include_test: bool = True) -> LoadedSplits:
+    """Load and clean splits, optionally skipping the test file for overlap checks."""
     ds = config.dataset
     scheme = get_scheme(ds.label_scheme)
     reports: dict[str, LoadReport] = {}
@@ -37,7 +37,11 @@ def load_training_splits(config: TrainingConfig) -> LoadedSplits:
         valid_raw, reports["valid"] = load_liar_split(
             resolve_repo_path(ds.valid_path), scheme, "valid"
         )
-        test_raw, reports["test"] = load_liar_split(resolve_repo_path(ds.test_path), scheme, "test")
+        test_raw = []
+        if include_test:
+            test_raw, reports["test"] = load_liar_split(
+                resolve_repo_path(ds.test_path), scheme, "test"
+            )
     elif ds.loader == "fakenewsnet":
         if ds.data_dir is None:
             raise ValueError("FakeNewsNet loader requires data_dir.")
@@ -75,16 +79,18 @@ def load_training_splits(config: TrainingConfig) -> LoadedSplits:
                 scheme=scheme,
                 default_split="valid",
             )
-            test_raw, reports["test"] = load_generic_file(
-                resolve_repo_path(ds.test_path),
-                text_field=ds.text_field,
-                label_field=ds.label_field,
-                split_field=ds.split_field,
-                id_field=ds.id_field,
-                source_dataset=source_name,
-                scheme=scheme,
-                default_split="test",
-            )
+            test_raw = []
+            if include_test:
+                test_raw, reports["test"] = load_generic_file(
+                    resolve_repo_path(ds.test_path),
+                    text_field=ds.text_field,
+                    label_field=ds.label_field,
+                    split_field=ds.split_field,
+                    id_field=ds.id_field,
+                    source_dataset=source_name,
+                    scheme=scheme,
+                    default_split="test",
+                )
         else:
             all_rows, reports["combined"] = load_generic_file(
                 resolve_repo_path(ds.train_path),
@@ -119,7 +125,7 @@ def load_training_splits(config: TrainingConfig) -> LoadedSplits:
     train_clean, valid_clean, test_clean, leakage_counts = remove_cross_split_duplicates(
         train_raw,
         valid_raw,
-        test_raw,
+        test_raw if include_test else [],
     )
     return LoadedSplits(
         train=train_clean,

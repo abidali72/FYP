@@ -328,6 +328,11 @@ def test_build_promotion_check_gates(tmp_path: Path) -> None:
         directory.mkdir(parents=True, exist_ok=True)
         payload = {
             "model_id": model_id,
+            "task": "credibility",
+            "split": "test",
+            "samples": 100,
+            "samples_sha256": "a" * 64,
+            "threshold": 0.50,
             "polarity_metrics": {"macro_f1": macro_f1},
             "raw_metrics": {"macro_f1": macro_f1},
             "roc_auc_fake": roc_auc,
@@ -342,6 +347,10 @@ def test_build_promotion_check_gates(tmp_path: Path) -> None:
                 {
                     "model_id": model_id,
                     "total_cases": 7,
+                    "samples_sha256": "b" * 64,
+                    "threshold": 0.50,
+                    "decisive_count": decisive_correct,
+                    "uncertain_count": 7 - decisive_correct,
                     "decisive_correct_count": decisive_correct,
                 }
             ),
@@ -381,6 +390,47 @@ def test_build_promotion_check_gates(tmp_path: Path) -> None:
     assert good_check["baseline_model_id"] == "electra-v4"
     assert good_check["candidate_model_id"] == "deberta-v4"
     assert "RECOMMENDED" in render_promotion_markdown(good_check)
+    assert good_check["metrics"]["eval_test.json"]["macro_f1"]["delta"] == 0.04
+
+    # More correct calls must not conceal a rise in confidently wrong verdicts.
+    probe_path = good_dir / "probe_report.json"
+    probe = json.loads(probe_path.read_text(encoding="utf-8"))
+    probe["decisive_count"] = 7
+    probe["uncertain_count"] = 0
+    probe_path.write_text(json.dumps(probe), encoding="utf-8")
+    check = build_promotion_check(good_dir, base_dir)
+    assert check["metrics"]["probe_report.json"]["decisive_wrong_count"]["delta"] == 1
+    assert check["recommend_promotion"] is False
+    _write_probe(good_dir, model_id="deberta-v4", decisive_correct=6)
+
+    for filename, key, value in (
+        ("eval_test.json", "samples_sha256", None),
+        ("eval_test.json", "samples_sha256", "not-a-digest"),
+        ("eval_test.json", "samples_sha256", "c" * 64),
+        ("eval_test.json", "samples", 99),
+        ("eval_test.json", "threshold", 0.55),
+        ("eval_test.json", "split", "valid"),
+        ("eval_test.json", "task", "media_bias"),
+        ("eval_test.json", "label_polarity", {"fake": "reliable", "reliable": "fake"}),
+        ("eval_liar2_test.json", "samples_sha256", "c" * 64),
+        ("eval_liar2_test.json", "model_id", "stale-checkpoint"),
+        ("probe_report.json", "uncertain_count", 0),
+        ("probe_report.json", "samples_sha256", "c" * 64),
+    ):
+        path = good_dir / filename
+        original = path.read_text(encoding="utf-8")
+        altered = json.loads(original)
+        if value is None:
+            del altered[key]
+        else:
+            altered[key] = value
+        path.write_text(json.dumps(altered), encoding="utf-8")
+        check = build_promotion_check(good_dir, base_dir)
+        assert check["recommend_promotion"] is False
+        assert filename in check["incomparable"]
+        assert filename not in check["metrics"]
+        assert f"{filename} incomparable" in render_promotion_markdown(check)
+        path.write_text(original, encoding="utf-8")
 
     low_probe_dir = tmp_path / "low_probe"
     _write_eval(

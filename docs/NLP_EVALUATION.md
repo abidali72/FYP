@@ -24,17 +24,44 @@ All metrics are implemented deterministically using NumPy only:
 
 ---
 
-## 3. Benchmark Results
+## 3. Comparing credibility checkpoints
 
-> **Status: Not yet evaluated — populate from `eval_<split>.json`**
->
-> No trained NLP credibility, media-bias, or loaded-language weights exist in this repository yet, and no fabricated benchmark numbers are reported. Run the commands in Section 4 after acquiring datasets and update this table strictly from the generated `eval_test.json` files.
+The registry selects [ELECTRA v4](../model_artifacts/nlp/electra-small-credibility-commercial-v4/eval_test.json). Its archived report recorded 0.677436 polarity macro-F1 and 0.650350 margin coverage on 2,574 examples. Of these, 1,331 had fewer than 15 alphabetic tokens. The [DistilRoBERTa v3.4 report](../model_artifacts/nlp/distilroberta-base-credibility-v3-4/eval_test.json) used 3,413 examples. Neither report identifies the evaluated pairs. These scores cannot establish which checkpoint performs better.
 
-| Model ID | Dataset & Split | Accuracy | Macro-F1 | Polarity Macro-F1 | ROC-AUC | ECE | Brier | Selective Acc (@0.50) |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `deberta-v3-small-liar-binary` | LIAR (`test`) | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* |
-| `distilroberta-fakenewsnet-binary` | FakeNewsNet (`test`) | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* |
-| `deberta-v3-small-babe-loaded-language` | BABE (`test`) | *Pending* | *Pending* | *N/A* | *N/A* | *Pending* | *Pending* | *N/A* |
+New reports preserve the margin-only `selective` metrics. The separate `length_gated_selective` metrics also apply the service's default 15-alphabetic-token minimum. Coverage uses all examples as the denominator. Selective accuracy uses only accepted examples. These figures describe linguistic classification. Evaluate claim–evidence agreement separately through the verification service.
+
+### Inspect existing reports
+
+Run from the repository root. This command only reads local reports.
+
+```bash
+python scripts/colab_train_nlp_v4.py \
+  --check-reports model_artifacts/nlp/distilroberta-base-credibility-v3-4 \
+  --baseline-dir model_artifacts/nlp/electra-small-credibility-commercial-v4
+```
+
+Each new report contains `samples_sha256`, the SHA-256 of a compact UTF-8 JSON array of sorted `[text, expected_label]` pairs. The evaluator hashes the exact inputs and mapped labels after preprocessing, deduplication and leakage removal. The probe uses text and expected verdict. Row order, IDs and file paths do not affect the digest. Case, changed labels and repeated examples do.
+
+A missing or invalid fingerprint, an unpaired report, different samples, incompatible labels or different thresholds block promotion. Incomparable pairs get a reason and no metric delta. LIAR2 and PubHealth are optional only when absent on both sides. The gate requires a primary polarity macro-F1 gain of at least 0.01, no macro-F1 or ROC-AUC loss exceeding 0.005 on any split, and candidate ECE at most 0.10. The probe must keep at least as many correct decisive calls without increasing wrong decisive calls. Seven examples can catch regressions but cannot establish generalization.
+
+### Re-evaluate two local checkpoints
+
+Restore each checkpoint with its original training and validation files, plus the baseline test file. Use trusted weight checksums from the [v4 registry](../model_artifacts/registry.yaml) and [v3.4 registry history](https://github.com/abidali72/FYP/blob/0201f681edf5ea06d4c1e0d6d1d041979187a79a/model_artifacts/registry.yaml). The example compares the research-only v3.4 candidate with the current baseline. It does not change registration or commercial approval.
+
+```bash
+python scripts/colab_train_nlp_v4.py \
+  --compare-only model_artifacts/nlp/distilroberta-base-credibility-v3-4 \
+  --config ai/nlp/training/configs/credibility_strong_v3_4_distilroberta_cpu.yaml \
+  --baseline-dir model_artifacts/nlp/electra-small-credibility-commercial-v4 \
+  --baseline-config ai/nlp/training/configs/credibility_commercial_v4_electra_cpu.yaml \
+  --baseline-sha256 2459c60038cff602404575bcbaa37ff7cf41ac08418dd8c49c30d3df76d1a7d9 \
+  --candidate-sha256 59eb75d12754312b541d4511423123d2cb66f635afd50e57eae1518638deb109 \
+  --save-dir storage/benchmarks/distilroberta-v34-vs-electra-v4
+```
+
+Use a new output directory for each run. The command verifies each checkpoint's weights, excludes baseline test inputs that appear in either training or validation set, then passes the same surviving examples to both models at 0.50. It also processes `nlp_independent/{liar2,pubhealth}_test.tsv` when present under `--benchmarks-dir` (default `datasets/benchmarks`). Review the printed retained counts and `promotion_check.json` or `promotion_check.md` alongside the two sets of reports. The overlap check uses normalized, lowercased text. It cannot detect every paraphrase or establish the provenance of supplied training files.
+
+Both comparison modes exit before dataset preparation, training, registration or uploading. Passing a legacy baseline directory during regular Colab training also produces an incomparable check. Re-evaluate both checkpoints with `--compare-only` instead of copying a digest onto an archived report.
 
 ---
 
