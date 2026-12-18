@@ -26,13 +26,20 @@ class CredibilityDecision:
     confidence: float
 
 
-def _round_probabilities(raw_probs: Sequence[float], labels: Sequence[str]) -> dict[str, float]:
-    clamped = [min(1.0, max(0.0, float(val))) for val in raw_probs]
-    total = sum(clamped)
-    normalized = (
-        [val / total for val in clamped] if total > 0 else [1.0 / len(labels)] * len(labels)
-    )
-    rounded = [round(val, 4) for val in normalized]
+def _normalized_probabilities(probs: Sequence[float], labels: Sequence[str]) -> list[float]:
+    """Reject invalid model output before aggregation, allowing the NLP contract's sum tolerance."""
+    if len(probs) != len(labels):
+        raise ValueError(f"Expected {len(labels)} probabilities, got {len(probs)}.")
+    if not all(not isinstance(prob, bool) and 0.0 <= prob <= 1.0 for prob in probs):
+        raise ValueError("Class probabilities must be finite and in [0, 1].")
+    total = sum(probs)
+    if not 0.99 <= total <= 1.01:
+        raise ValueError("Class probabilities must sum to 1.0 (±0.01).")
+    return [float(prob / total) for prob in probs]
+
+
+def _round_probabilities(probs: Sequence[float], labels: Sequence[str]) -> dict[str, float]:
+    rounded = [round(val, 4) for val in probs]
     diff = round(1.0 - sum(rounded), 4)
     if abs(diff) > 0:
         max_idx = max(range(len(rounded)), key=lambda idx: rounded[idx])
@@ -48,10 +55,9 @@ def credibility_decision(
     """Map credibility model probabilities into status, verdict, risk_tier, and margin conf."""
     if card.task != "credibility" or card.label_polarity is None:
         raise ValueError("credibility_decision requires a credibility model card.")
-    if len(probs) != len(card.labels):
-        raise ValueError(f"Expected {len(card.labels)} probabilities, got {len(probs)}.")
 
-    label_probs = _round_probabilities(probs, card.labels)
+    normalized = _normalized_probabilities(probs, card.labels)
+    label_probs = _round_probabilities(normalized, card.labels)
     p_fake = sum(
         prob for label, prob in label_probs.items() if card.label_polarity[label] == "fake"
     )
@@ -102,17 +108,16 @@ def bias_decision(
     """Aggregate media-bias probabilities by BiasSlant and compute margin confidence."""
     if card.task != "media_bias" or card.label_slant is None:
         raise ValueError("bias_decision requires a media_bias model card.")
-    if len(probs) != len(card.labels):
-        raise ValueError(f"Expected {len(card.labels)} probabilities, got {len(probs)}.")
+    normalized = _normalized_probabilities(probs, card.labels)
 
     slant_totals: dict[BiasSlant, float] = {
         BiasSlant.LEFT: 0.0,
         BiasSlant.CENTER: 0.0,
         BiasSlant.RIGHT: 0.0,
     }
-    for label, prob in zip(card.labels, probs, strict=True):
+    for label, prob in zip(card.labels, normalized, strict=True):
         slant = card.label_slant[label]
-        slant_totals[slant] += min(1.0, max(0.0, float(prob)))
+        slant_totals[slant] += prob
 
     slant_order = (BiasSlant.LEFT, BiasSlant.CENTER, BiasSlant.RIGHT)
     rounded_map = _round_probabilities(
@@ -132,9 +137,7 @@ def bias_decision(
             right=rounded_map[BiasSlant.RIGHT.value],
         ),
         loaded_language_score=(
-            round(min(1.0, max(0.0, loaded_language_score)), 4)
-            if loaded_language_score is not None
-            else None
+            round(loaded_language_score, 4) if loaded_language_score is not None else None
         ),
         confidence=margin,
     )
@@ -144,7 +147,6 @@ def loaded_language_probability(probs: Sequence[float], card: NLPModelCard) -> f
     """Return P(biased_label) from a loaded-language binary classifier."""
     if card.task != "loaded_language" or not card.biased_label:
         raise ValueError("loaded_language_probability requires a loaded_language model card.")
-    if len(probs) != len(card.labels):
-        raise ValueError(f"Expected {len(card.labels)} probabilities, got {len(probs)}.")
+    normalized = _normalized_probabilities(probs, card.labels)
     idx = card.labels.index(card.biased_label)
-    return round(min(1.0, max(0.0, float(probs[idx]))), 4)
+    return round(normalized[idx], 4)

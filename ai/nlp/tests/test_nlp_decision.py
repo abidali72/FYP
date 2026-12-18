@@ -2,6 +2,8 @@
 
 from datetime import UTC, datetime
 
+import pytest
+
 from ai.nlp.datasets.label_schemes import DEFAULT_CREDIBILITY_POLARITIES
 from ai.nlp.inference.decision import (
     bias_decision,
@@ -62,6 +64,10 @@ def test_credibility_decision_outcomes_and_uncertainty_threshold() -> None:
     assert tie_res.module_status == ModuleStatus.LOW_CONFIDENCE
     assert tie_res.verdict == "uncertain"
 
+    rounded = credibility_decision([0.499, 0.499], card)
+    assert rounded.label_probabilities == {"reliable": 0.5, "fake": 0.5}
+    assert rounded.verdict == "uncertain"
+
     high_thresh = credibility_decision([0.2, 0.8], card, decision_confidence_threshold=0.70)
     assert high_thresh.module_status == ModuleStatus.SUCCESS
     assert high_thresh.verdict == "uncertain"
@@ -106,6 +112,8 @@ def test_sixway_credibility_aggregation_and_bias_decision() -> None:
     assert bias_pred.slant == BiasSlant.CENTER
     assert bias_pred.confidence == 0.5
     assert bias_pred.loaded_language_score is None
+    with pytest.raises(ValueError, match="probabilities"):
+        bias_decision([0.1, float("nan"), 0.9], bias_card)
 
     ll_card = NLPModelCard(
         model_id="ll",
@@ -117,3 +125,5 @@ def test_sixway_credibility_aggregation_and_bias_decision() -> None:
         created_at=datetime.now(UTC),
     )
     assert loaded_language_probability([0.25, 0.75], ll_card) == 0.75
+    with pytest.raises(ValueError, match="probabilities"):
+        loaded_language_probability([float("inf"), 0.75], ll_card)

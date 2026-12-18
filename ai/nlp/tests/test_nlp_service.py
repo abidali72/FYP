@@ -6,6 +6,8 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
+
 from ai.base.registry import RegistryEntry, register_model, sha256_file
 from ai.nlp.config import REPO_ROOT, NLPConfig
 from ai.nlp.inference.service import LINGUISTIC_DISCLAIMER, NLPService
@@ -83,8 +85,6 @@ def test_low_confidence_never_emits_potentially_fake(ruler_extractor) -> None:
 
 def test_nlp_service_exact_050_confidence_threshold_boundary(ruler_extractor) -> None:
     """Decisive verdict requires margin confidence >= 0.50; < 0.50 resolves to uncertain."""
-    import pytest
-
     claim = (
         "Municipal inspectors in Geneva completed scheduled substation upgrades across three "
         "western transit corridors without interrupting morning commuter rail operations."
@@ -192,6 +192,38 @@ def test_explanation_batch_failure_falls_back_to_main_prediction() -> None:
     assert result.status == ModuleStatus.SUCCESS
     assert result.verdict == "potentially_fake"
     assert "explanation_generation_failed" in result.warnings
+
+
+@pytest.mark.parametrize(
+    "probs",
+    [
+        [float("nan"), 0.01],
+        [0.01, float("inf")],
+        [float("-inf"), 0.9],
+        [False, True],
+        [-0.1, 1.1],
+        [0.0, 0.0],
+        [0.01, 0.2],
+        [0.8, 0.8],
+    ],
+)
+def test_invalid_credibility_probabilities_never_produce_a_verdict(
+    probs: list[float], tmp_path: Path
+) -> None:
+    service = NLPService(
+        NLPConfig(registry_path=tmp_path / "empty.yaml", ner_model_fallback=None),
+        credibility_classifier=StubClassifier(_make_cred_card(), fixed_probs=probs),
+    )
+    result = service.analyze(
+        user_text=(
+            "Officials in Geneva confirmed on Tuesday that emergency energy reserves remain "
+            "above seasonal targets despite circulating rumors."
+        )
+    )
+    assert result.status == ModuleStatus.FAILURE
+    assert result.error is not None and result.error.code == ErrorCode.INFERENCE_FAILURE
+    assert result.verdict is None and result.credibility is None
+    assert result.label_probabilities == {}
 
 
 def test_classifier_runtime_error_isolated_as_failure_status(ruler_extractor) -> None:
