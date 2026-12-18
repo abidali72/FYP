@@ -3,6 +3,7 @@
 import io
 import json
 import socket
+from collections.abc import Sequence
 from pathlib import Path
 from uuid import UUID
 
@@ -43,6 +44,7 @@ from shared.contracts.enums import (
 from shared.contracts.geolocation import GeolocationResult, ResolvedLocation
 from shared.contracts.nlp import CredibilityPrediction, NamedEntity, NLPResult
 from shared.contracts.ocr import OCRResult
+from shared.contracts.verification import EvidenceVerificationResult
 from shared.contracts.vision import ELAArtifact, ManipulationPrediction, VisionResult
 
 
@@ -966,6 +968,132 @@ def test_rag_nli_stance_refinement_fallback_and_registry_wiring(tmp_path: Path) 
         )
         is None
     )
+
+
+_TRANSIT_CLAIM = (
+    "The Geneva transit authority approved funding for 32 electric buses in March 2025."
+)
+
+
+def _verify_news_fixture(
+    articles: list[tuple[str, str]],
+    probabilities: tuple[float, float, float] | None,
+    *,
+    claim: str = _TRANSIT_CLAIM,
+) -> EvidenceVerificationResult:
+    """Run the service with fixed news responses and the real NLI score mapping."""
+    from ai.nlp.inference.nli_stance import NLIStanceScores, scores_to_stance
+
+    class _FixedNLI:
+        def is_available(self) -> bool:
+            return True
+
+        def predict_stance_batch(self, pairs: Sequence[tuple[str, str]]) -> list[NLIStanceScores]:
+            assert probabilities is not None
+            return [scores_to_stance(*probabilities) for _ in pairs]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "newsapi.org"
+        items = [
+            {
+                "title": title,
+                "description": snippet,
+                "source": {"name": f"Outlet {i}"},
+                "url": f"https://source{i}.example/report",
+            }
+            for i, (title, snippet) in enumerate(articles)
+        ]
+        return httpx.Response(200, json={"totalResults": len(items), "articles": items})
+
+    service = EvidenceVerificationService(
+        enable_claimbuster=False,
+        enable_google_fact_check=False,
+        newsapi_api_key="mock",
+        client_factory=lambda: httpx.Client(transport=httpx.MockTransport(handler)),
+        nli_classifier=_FixedNLI() if probabilities else None,
+    )
+    result = service.verify(text=claim, include_title_as_claim=False)
+    assert result.news_coverage.status == "available"
+    assert len(result.news_coverage.articles) == len(articles)
+    return result
+
+
+@pytest.mark.parametrize(
+    ("predicate", "count", "year", "expected"),
+    [
+        ("approved", 32, 2025, "supported"),
+        ("approved", 12, 2025, "unverified"),
+        ("approved", 31, 2025, "unverified"),
+        ("approved", 32, 2024, "unverified"),
+        ("did not approve", 32, 2025, "unverified"),
+    ],
+)
+def test_nli_corroboration_requires_consistent_evidence(
+    predicate: str, count: int, year: int, expected: str
+) -> None:
+    """Even confident entailment cannot resolve conflicting numbers, dates or negation."""
+    event = f"Geneva transit authority {predicate} funding for {count} electric buses"
+    articles = [
+        # The second sentence exercises the focused NLI retry after a conflict.
+        (event, f"Officials confirmed the {event} in March {year}. Route details will follow."),
+        ("Transit budget update", f"In March {year} the {event} to serve new downtown routes."),
+    ]
+    result = _verify_news_fixture(articles, (0.98, 0.01, 0.01))
+    assert result.overall_verdict == expected
+    assert len(result.evidence_passages) == 2
+    stance = "corroborating" if expected == "supported" else "related"
+    assert all(item.stance == stance for item in result.evidence_passages)
+    assert all(item.stance_hint == stance for item in result.news_coverage.articles)
+
+
+def test_nli_corroboration_preserves_approximate_quantity_matches() -> None:
+    articles = [
+        (
+            "Geneva transit budget",
+            "The Geneva transit authority approved funding for 31 electric buses in March 2025.",
+        ),
+        (
+            "Electric buses approved in Geneva",
+            "In March 2025 the Geneva transit authority "
+            "approved funding for 31 electric buses to serve new downtown routes.",
+        ),
+    ]
+    result = _verify_news_fixture(
+        articles, (0.98, 0.01, 0.01), claim=_TRANSIT_CLAIM.replace("32", "about 32")
+    )
+    assert result.overall_verdict == "supported"
+
+
+def test_nli_calendar_and_count_overlap_do_not_establish_relevance() -> None:
+    articles = [
+        ("Record wheat crop", "Farmers planted 32 new wheat varieties during March 2025."),
+        ("Construction finished", "The airport issued permits for 32 hangars in March 2025."),
+    ]
+    result = _verify_news_fixture(
+        articles, (0.98, 0.01, 0.01), claim=_TRANSIT_CLAIM.replace("Geneva", "regional")
+    )
+    assert result.overall_verdict == "unverified"
+    assert not result.evidence_passages
+    assert all(item.stance_hint == "related" for item in result.news_coverage.articles)
+
+
+def test_neutral_nli_confidence_cannot_strengthen_heuristic_refutation() -> None:
+    articles = [
+        (
+            "Geneva funding claim is false",
+            "Officials found no evidence that the transit authority purchased the buses.",
+        ),
+        (
+            "Agency rejects rumor",
+            "Investigators found no evidence that Geneva funded the electric buses.",
+        ),
+    ]
+    baseline = _verify_news_fixture(articles, None)
+    neutral = _verify_news_fixture(articles, (0.01, 0.01, 0.98))
+    refuting = _verify_news_fixture(articles, (0.02, 0.97, 0.01))
+    assert baseline.overall_verdict == neutral.overall_verdict == "unverified"
+    assert neutral.evidence_passages == baseline.evidence_passages
+    assert refuting.overall_verdict == "refuted"
 
 
 def test_rerank_preserves_corroborating_on_neutral_nli_and_includes_date() -> None:

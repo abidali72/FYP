@@ -1442,6 +1442,11 @@ _CALENDAR_MONTH_TERMS: frozenset[str] = frozenset(
 )
 
 
+def _has_topic_terms(shared: set[str]) -> bool:
+    """Dates and numbers can refine a match but cannot identify its subject."""
+    return any(re.search(r"[a-z]", term) for term in shared - _CALENDAR_MONTH_TERMS)
+
+
 def classify_stance(
     claim_or_query: str,
     passage_text: str,
@@ -1472,7 +1477,7 @@ def classify_stance(
     shared_terms = claim_terms & passage_terms
     substantive_shared = shared_terms - _GENERIC_CORROBORATION_TERMS
     overlap = len(shared_terms)
-    if overlap < 2:
+    if overlap < 2 or not _has_topic_terms(substantive_shared):
         return "related"
 
     claim_raw_words = set(re.findall(r"[a-z]+", claim_or_query.lower()))
@@ -1682,6 +1687,8 @@ def _has_topical_overlap(
     if entities:
         entity_terms = {tok for ent in entities for tok in tokenize_terms(ent.text)}
         shared |= (entity_terms & passage_terms) - _GENERIC_CORROBORATION_TERMS
+    if not _has_topic_terms(shared):
+        return False
     substantive = claim_terms - _GENERIC_CORROBORATION_TERMS
     if len(shared) >= 2:
         return True
@@ -2176,13 +2183,17 @@ def apply_factual_stance_guards(
         if _is_approximate_quantity_match(claim_text, passage_text):
             return "related"
 
-    # Multi-quantity partial claims require coverage of key quantities before corroboration
+    # A conflicting value cannot corroborate even a single-quantity claim.
     if resolved == "corroborating" and not explicit_true_headline:
         c_nums = _extract_numeric_tokens(claim_text)
-        if len(c_nums) >= 2:
+        if c_nums:
             p_nums = _extract_numeric_tokens(passage_text)
-            if len(c_nums & p_nums) < len(c_nums):
-                return "related"
+            if len(c_nums) >= 2:
+                if not c_nums.issubset(p_nums):
+                    return "related"
+            elif p_nums and c_nums.isdisjoint(p_nums):
+                if not _is_approximate_quantity_match(claim_text, passage_text):
+                    return "related"
 
     return resolved
 
@@ -2546,6 +2557,11 @@ def rerank_evidence_passages(
                 if nli_pairs:
                     nli_results = nli_classifier.predict_stance_batch(nli_pairs)
                     if len(nli_results) == len(nli_indices):
+                        # Preserve the original conflict across both NLI passes. A focused
+                        # sentence may omit the negation that triggered it.
+                        conflicts = {
+                            pos for pos in nli_indices if selected[pos][2] == "contradicting"
+                        }
                         for pos, nli_score in zip(nli_indices, nli_results, strict=True):
                             rel_score, claim_idx, old_stance, sem_score, orig_idx, cand = selected[
                                 pos
@@ -2559,7 +2575,9 @@ def rerank_evidence_passages(
                             con = float(getattr(nli_score, "contradiction", 0.0))
                             if nli_score.stance in ("corroborating", "contradicting"):
                                 resolved_stance: NewsStanceHint = nli_score.stance
-                                if resolved_stance == "corroborating" and explicit_neg:
+                                if resolved_stance == "corroborating" and (
+                                    explicit_neg or pos in conflicts
+                                ):
                                     resolved_stance = "related"
                             else:
                                 has_explicit_neg_signal = explicit_neg or con >= 0.25
@@ -2597,8 +2615,10 @@ def rerank_evidence_passages(
                                 has_explicit_refute=explicit_neg,
                             )
                             nli_conf = float(getattr(nli_score, "confidence", 0.0))
+                            # Only apply the confidence boost to the predicted stance.
                             if (
                                 resolved_stance in ("corroborating", "contradicting")
+                                and resolved_stance == nli_score.stance
                                 and nli_conf >= 0.75
                             ):
                                 rel_score = _lift_score_with_nli_confidence(
@@ -2660,7 +2680,9 @@ def rerank_evidence_passages(
                                     explicit_neg = _has_explicit_negation_cue(
                                         claim_text, cand.title, body_full
                                     )
-                                    if sent_nli.stance == "corroborating" and explicit_neg:
+                                    if sent_nli.stance == "corroborating" and (
+                                        explicit_neg or pos in conflicts
+                                    ):
                                         continue
                                     guarded = apply_factual_stance_guards(
                                         claim_text,
@@ -2675,7 +2697,7 @@ def rerank_evidence_passages(
                                         has_explicit_refute=explicit_neg,
                                     )
                                     if guarded in ("corroborating", "contradicting"):
-                                        if sent_conf >= 0.75:
+                                        if sent_conf >= 0.75 and guarded == sent_nli.stance:
                                             rel_score = _lift_score_with_nli_confidence(
                                                 rel_score, sent_conf, cand.source_type
                                             )
