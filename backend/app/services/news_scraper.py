@@ -7,7 +7,7 @@ import re
 import time
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ALL_COMPLETED, FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -784,10 +784,10 @@ class PublisherNewsScraper:
         urdu_translator: UrduTranslatorProtocol | None = None,
         low_memory_inference: bool = False,
     ) -> None:
-        self._timeout = min(timeout_seconds, 5.0)
+        self._timeout = min(timeout_seconds, 2.8)
         self._client_factory = client_factory
         self._articles = article_fetcher or UrlFetcherService(
-            timeout_seconds=min(self._timeout, 3.0),
+            timeout_seconds=min(self._timeout, 2.0),
             max_images_to_inspect=0,
         )
         self._sentence_embedder = sentence_embedder
@@ -798,6 +798,7 @@ class PublisherNewsScraper:
         self._feed_bodies: dict[str, tuple[float, str]] = {}
         self._site_lead_cache: dict[tuple[str, str], tuple[float, list[NewsCoverageArticle]]] = {}
         self._robots_cache: dict[str, tuple[float, RobotFileParser | None]] = {}
+        self._refreshing_domains: set[str] = set()
 
     def _store_feed_body(self, url: str, body: str) -> None:
         key = news_story_key(url)
@@ -829,7 +830,7 @@ class PublisherNewsScraper:
             self._client_factory()
             if self._client_factory
             else httpx.Client(
-                timeout=self._timeout,
+                timeout=httpx.Timeout(self._timeout, connect=min(2.5, self._timeout)),
                 trust_env=False,
                 transport=PublicHTTPTransport(
                     timeout_seconds=self._timeout, max_body_bytes=max_bytes
@@ -920,44 +921,96 @@ class PublisherNewsScraper:
             out.append(art.model_copy(update=updates) if updates else art)
         return out
 
+    def _fetch_domain_feeds(self, domain: str) -> list[NewsCoverageArticle]:
+        listing_urls = _PUBLISHER_LISTINGS[domain]
+        if self._low_memory and self._client_factory is None:
+            rss_only = tuple(
+                url for url in listing_urls if url != _DAWN_SECTION_URL and "sitemap" not in url
+            )
+            if rss_only:
+                listing_urls = rss_only
+        try:
+            if len(listing_urls) == 1:
+                feed_batches = [self._fetch_listing(listing_urls[0], domain)]
+            else:
+                pool = ThreadPoolExecutor(max_workers=len(listing_urls))
+                try:
+                    futures = [
+                        pool.submit(self._fetch_listing, url, domain) for url in listing_urls
+                    ]
+                    wait_limit = self._timeout + 0.5 if self._client_factory is None else 10.0
+                    done, _ = wait(futures, timeout=wait_limit)
+                    feed_batches = []
+                    for fut in futures:
+                        if fut not in done:
+                            continue
+                        try:
+                            feed_batches.append(fut.result())
+                        except Exception:
+                            continue
+                finally:
+                    pool.shutdown(wait=False, cancel_futures=True)
+
+            merged: dict[str, NewsCoverageArticle] = {}
+            for batch in feed_batches:
+                for article, full_body in batch:
+                    key = news_story_key(article.url)
+                    if key not in merged:
+                        merged[key] = article
+                    if full_body:
+                        self._store_feed_body(article.url, full_body)
+            articles = list(merged.values())
+
+            if domain in {"aljazeera.com", "dawn.com"} and not articles:
+                try:
+                    fallback_url = (
+                        f"{_GOOGLE_SITE_RSS_ENDPOINT}?q=site:{domain}&hl=en-US&gl=US&ceid=US:en"
+                    )
+                    fb_status, fb_payload = self._get_bytes(fallback_url, max_bytes=_FEED_MAX_BYTES)
+                    if fb_status == 200:
+                        articles = _google_site_rss_articles(fb_payload, domain)
+                except (httpx.HTTPError, ET.ParseError, ValueError):
+                    articles = []
+            with self._lock:
+                self._feed_cache[domain] = (time.monotonic() + (900 if articles else 300), articles)
+            return articles
+        finally:
+            with self._lock:
+                self._refreshing_domains.discard(domain)
+
     def _feed_articles(self, domain: str) -> list[NewsCoverageArticle]:
+        now = time.monotonic()
         with self._lock:
             cached = self._feed_cache.get(domain)
-        if cached and cached[0] > time.monotonic():
-            return cached[1]
+            if cached and cached[0] > now:
+                return cached[1]
+            # Serve stale cached articles immediately and refresh in the background.
+            if cached and cached[1] and self._client_factory is None:
+                if domain not in self._refreshing_domains:
+                    self._refreshing_domains.add(domain)
+                    from threading import Thread
 
-        listing_urls = _PUBLISHER_LISTINGS[domain]
-        if len(listing_urls) == 1:
-            feed_batches = [self._fetch_listing(listing_urls[0], domain)]
-        else:
-            with ThreadPoolExecutor(max_workers=len(listing_urls)) as pool:
-                feed_batches = list(
-                    pool.map(lambda url: self._fetch_listing(url, domain), listing_urls)
-                )
+                    Thread(
+                        target=self._fetch_domain_feeds,
+                        args=(domain,),
+                        name=f"rss-refresh-{domain}",
+                        daemon=True,
+                    ).start()
+                return cached[1]
+        return self._fetch_domain_feeds(domain)
 
-        merged: dict[str, NewsCoverageArticle] = {}
-        for batch in feed_batches:
-            for article, full_body in batch:
-                key = news_story_key(article.url)
-                if key not in merged:
-                    merged[key] = article
-                if full_body:
-                    self._store_feed_body(article.url, full_body)
-        articles = list(merged.values())
-
-        if domain in {"aljazeera.com", "dawn.com"} and not articles:
-            try:
-                fallback_url = (
-                    f"{_GOOGLE_SITE_RSS_ENDPOINT}?q=site:{domain}&hl=en-US&gl=US&ceid=US:en"
-                )
-                fb_status, fb_payload = self._get_bytes(fallback_url, max_bytes=_FEED_MAX_BYTES)
-                if fb_status == 200:
-                    articles = _google_site_rss_articles(fb_payload, domain)
-            except (httpx.HTTPError, ET.ParseError, ValueError):
-                articles = []
-        with self._lock:
-            self._feed_cache[domain] = (time.monotonic() + (300 if articles else 60), articles)
-        return articles
+    def warm_feeds(self) -> None:
+        """Best-effort background warmup of public RSS listings so user queries hit cache."""
+        if self._client_factory is not None:
+            return
+        pool = ThreadPoolExecutor(max_workers=min(10, len(_PUBLISHER_LISTINGS)))
+        try:
+            futures = [pool.submit(self._fetch_domain_feeds, dom) for dom in _PUBLISHER_LISTINGS]
+            wait(futures, timeout=12.0)
+        except Exception:
+            pass
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
 
     def discover_site_leads(
         self, domain: str, claims: Sequence[str], *, limit: int = 3
@@ -1057,8 +1110,21 @@ class PublisherNewsScraper:
             except (httpx.HTTPError, ET.ParseError, ValueError):
                 return []
 
-        with ThreadPoolExecutor(max_workers=len(_PAKISTANI_SITE_LEAD_BATCHES)) as pool:
-            batch_results = list(pool.map(fetch_batch, _PAKISTANI_SITE_LEAD_BATCHES))
+        pool = ThreadPoolExecutor(max_workers=len(_PAKISTANI_SITE_LEAD_BATCHES))
+        batch_results: list[list[NewsCoverageArticle]] = []
+        try:
+            futures = [pool.submit(fetch_batch, batch) for batch in _PAKISTANI_SITE_LEAD_BATCHES]
+            wait_limit = self._timeout + 0.5 if self._client_factory is None else 10.0
+            done, _ = wait(futures, timeout=wait_limit)
+            for fut in futures:
+                if fut not in done:
+                    continue
+                try:
+                    batch_results.append(fut.result())
+                except Exception:
+                    continue
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
 
         parsed: list[NewsCoverageArticle] = [art for batch in batch_results for art in batch]
         scored_leads: list[tuple[int, float, NewsCoverageArticle]] = []
@@ -1132,29 +1198,81 @@ class PublisherNewsScraper:
         translated = {a.url: a for a in self._translate_urdu_articles(shortlist)}
         return [translated.get(a.url, a) for a in articles]
 
-    def discover(self, claims: Sequence[str], *, original: str = "") -> list[NewsCoverageArticle]:
+    def discover(
+        self,
+        claims: Sequence[str],
+        *,
+        original: str = "",
+        deadline: float | None = None,
+    ) -> list[NewsCoverageArticle]:
         """Select topical results from first-party listings and publisher leads."""
-        with ThreadPoolExecutor(max_workers=min(16, len(_PUBLISHER_LISTINGS) + 4)) as pool:
-            feed_future = pool.map(self._feed_articles, _PUBLISHER_LISTINGS)
-            aj_future = (
-                pool.submit(self.discover_site_leads, "aljazeera.com", claims, limit=3)
-                if claims
-                else None
+        now = time.monotonic()
+        if deadline is not None:
+            effective_deadline = (
+                min(deadline, now + 3.2) if self._client_factory is None else deadline
             )
-            dawn_future = (
-                pool.submit(self.discover_site_leads, "dawn.com", claims, limit=3)
-                if claims
-                else None
-            )
-            pk_future = (
-                pool.submit(self.discover_pakistani_leads, claims, limit=8) if claims else None
-            )
-            articles = [article for feed in feed_future for article in feed]
-            site_leads = [
-                *(aj_future.result() if aj_future is not None else ()),
-                *(dawn_future.result() if dawn_future is not None else ()),
-                *(pk_future.result() if pk_future is not None else ()),
+        elif self._client_factory is None:
+            effective_deadline = now + min(self._timeout + 0.4, 3.2)
+        else:
+            effective_deadline = now + max(self._timeout, 10.0)
+
+        # Keep claim-targeted site searches in their own pool so slow RSS feeds cannot starve them.
+        lead_pool = ThreadPoolExecutor(max_workers=3)
+        feed_pool = ThreadPoolExecutor(max_workers=min(12, len(_PUBLISHER_LISTINGS)))
+        articles: list[NewsCoverageArticle] = []
+        site_leads: list[NewsCoverageArticle] = []
+        try:
+            feed_futures: list[Future[list[NewsCoverageArticle]]] = [
+                feed_pool.submit(self._feed_articles, domain) for domain in _PUBLISHER_LISTINGS
             ]
+            lead_futures: list[Future[list[NewsCoverageArticle]]] = []
+            if claims:
+                lead_futures.append(
+                    lead_pool.submit(self.discover_site_leads, "aljazeera.com", claims, limit=3)
+                )
+                lead_futures.append(
+                    lead_pool.submit(self.discover_site_leads, "dawn.com", claims, limit=3)
+                )
+                lead_futures.append(
+                    lead_pool.submit(self.discover_pakistani_leads, claims, limit=8)
+                )
+            all_pending: set[Future[list[NewsCoverageArticle]]] = {
+                *feed_futures,
+                *lead_futures,
+            }
+            done: set[Future[list[NewsCoverageArticle]]] = set()
+            while all_pending:
+                remaining = effective_deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                step_done, all_pending = wait(
+                    all_pending,
+                    timeout=remaining,
+                    return_when=FIRST_COMPLETED if self._client_factory is None else ALL_COMPLETED,
+                )
+                done.update(step_done)
+                if not step_done:
+                    break
+                if self._client_factory is None and lead_futures:
+                    leads_ready = all(fut in done for fut in lead_futures)
+                    feeds_done = sum(1 for fut in feed_futures if fut in done)
+                    if leads_ready and ((time.monotonic() - now) >= 1.5 and feeds_done >= 8):
+                        break
+            for fut in feed_futures:
+                if fut in done:
+                    try:
+                        articles.extend(fut.result())
+                    except Exception:
+                        continue
+            for fut in lead_futures:
+                if fut in done:
+                    try:
+                        site_leads.extend(fut.result())
+                    except Exception:
+                        continue
+        finally:
+            lead_pool.shutdown(wait=False, cancel_futures=True)
+            feed_pool.shutdown(wait=False, cancel_futures=True)
         if claims and site_leads:
             seen_urls = {news_story_key(art.url) for art in articles}
             seen_heads = {hk for art in articles if (hk := _headline_key(art))}
@@ -1362,6 +1480,8 @@ class PublisherNewsScraper:
         discovered: Sequence[NewsCoverageArticle],
         claims: Sequence[str],
         source_url: str | None,
+        *,
+        deadline: float | None = None,
     ) -> tuple[NewsVerificationSourceResult, dict[str, str], dict[str, tuple[str, ...]]]:
         """Merge direct publisher discovery with search and enrich up to four stories."""
         if not claims:
@@ -1402,14 +1522,32 @@ class PublisherNewsScraper:
                 if len(direct) == direct_limit:
                     break
         pool_size = max(4, min(direct_limit, len(direct) or 1))
-        with ThreadPoolExecutor(max_workers=pool_size) as pool:
-            scraped = dict(
-                zip(
-                    (article.url for article in direct),
-                    pool.map(lambda article: self._scrape(article, claims), direct),
-                    strict=True,
-                )
-            )
+        scraped: dict[str, tuple[NewsCoverageArticle, tuple[str, ...]]] = {}
+        if direct:
+            now = time.monotonic()
+            if deadline is not None:
+                enrich_deadline = deadline
+            elif self._client_factory is None:
+                enrich_deadline = now + min(self._timeout, 2.5)
+            else:
+                enrich_deadline = now + max(self._timeout, 10.0)
+            pool = ThreadPoolExecutor(max_workers=pool_size)
+            try:
+                fut_map = {
+                    pool.submit(self._scrape, article, claims): article for article in direct
+                }
+                remaining = max(0.05, enrich_deadline - time.monotonic())
+                done, _ = wait(fut_map.keys(), timeout=remaining)
+                for fut, article in fut_map.items():
+                    if fut in done:
+                        try:
+                            scraped[article.url] = fut.result()
+                        except Exception:
+                            scraped[article.url] = (article, ())
+                    else:
+                        scraped[article.url] = (article, ())
+            finally:
+                pool.shutdown(wait=False, cancel_futures=True)
         enriched: dict[str, tuple[NewsCoverageArticle, tuple[str, ...], str | None]] = {}
         direct_headlines = {
             headline

@@ -25,6 +25,14 @@ services:
         value: json
       - key: WARMUP_ON_STARTUP
         value: "true"
+      - key: TEXT_ANALYSIS_TIMEOUT_SECONDS
+        value: "60"
+      - key: URL_ANALYSIS_TIMEOUT_SECONDS
+        value: "60"
+      - key: MODULE_TIMEOUT_SECONDS
+        value: "45"
+      - key: VERIFICATION_TIMEOUT_SECONDS
+        value: "45"
       - key: CORS_ORIGINS
         value: '["https://sentilliq.netlify.app"]'
       - key: MODEL_REGISTRY_PATH

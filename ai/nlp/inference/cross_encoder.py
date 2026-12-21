@@ -10,9 +10,8 @@ from typing import Any, Protocol
 from ai.base.fetch import (
     ModelChecksumError,
     locate_weights_file,
-    stage_local_ntfs_model_dir,
+    resolve_verified_ntfs_model_dir,
 )
-from ai.base.registry import sha256_file
 from ai.base.transformers_runtime import transformers_import_lock
 from ai.nlp.models.errors import NLPModelUnavailableError
 
@@ -67,16 +66,14 @@ class TransformersCrossEncoderReranker:
                     f"Cross-encoder reranker weights not found in '{self._model_dir}'."
                 )
 
-            actual_sha: str | None = self._expected_sha256
-            if self._expected_sha256 is not None:
-                actual_sha = sha256_file(weights_path)
-                if actual_sha != self._expected_sha256:
-                    raise ModelChecksumError(
-                        f"SHA-256 mismatch for cross-encoder reranker at '{weights_path}': "
-                        f"expected {self._expected_sha256}, got {actual_sha}."
-                    )
-
-            load_dir = stage_local_ntfs_model_dir(self._model_dir, actual_sha)
+            load_dir, actual_sha = resolve_verified_ntfs_model_dir(
+                self._model_dir, weights_path, self._expected_sha256
+            )
+            if self._expected_sha256 is not None and actual_sha != self._expected_sha256:
+                raise ModelChecksumError(
+                    f"SHA-256 mismatch for cross-encoder reranker at '{weights_path}': "
+                    f"expected {self._expected_sha256}, got {actual_sha}."
+                )
 
             import torch
 

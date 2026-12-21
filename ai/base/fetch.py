@@ -106,12 +106,23 @@ def stage_local_ntfs_model_dir(model_dir: Path, verified_sha256: str | None = No
             local_root / "multimodal-misinfo-fyp" / "model-cache" / f"{resolved.name}-{cache_tag}"
         )
         marker_path = cache_dir / ".verified"
+        source_stat_path = cache_dir / ".source_stat"
+        src_weights = locate_weights_file(resolved)
+        src_stat_sig: str | None = None
+        if src_weights is not None:
+            st = src_weights.stat()
+            src_stat_sig = f"{st.st_size}:{st.st_mtime_ns}"
         if (
             verified_sha256 is not None
             and cache_dir.is_dir()
             and marker_path.is_file()
             and marker_path.read_text(encoding="utf-8").strip() == verified_sha256
         ):
+            if src_stat_sig is not None and not source_stat_path.is_file():
+                try:
+                    source_stat_path.write_text(src_stat_sig, encoding="utf-8")
+                except OSError:
+                    pass
             return cache_dir
 
         cache_dir.mkdir(parents=True, exist_ok=True)
@@ -127,10 +138,70 @@ def stage_local_ntfs_model_dir(model_dir: Path, verified_sha256: str | None = No
             if staged_weights is None or sha256_file(staged_weights) != verified_sha256:
                 return model_dir
             marker_path.write_text(verified_sha256, encoding="utf-8")
+            if src_stat_sig is not None:
+                source_stat_path.write_text(src_stat_sig, encoding="utf-8")
 
         return cache_dir
     except OSError:
         return model_dir
+
+
+def resolve_verified_ntfs_model_dir(
+    model_dir: Path,
+    weights_path: Path,
+    expected_sha256: str | None,
+) -> tuple[Path, str]:
+    """Return (load_dir, verified_sha256), avoiding redundant cross-drive re-hashes.
+
+    On Windows when model_dir lives on a network/virtual drive (e.g. Google Drive)
+    and an already-verified local NTFS cache copy matches both expected_sha256 and
+    the source file's (size, mtime_ns), verify the fast local NTFS copy instead of
+    streaming hundreds of megabytes across the virtual drive on every process boot.
+    """
+    resolved = Path(model_dir).resolve()
+    if os.name == "nt" and expected_sha256 is not None:
+        local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+        if local_app_data:
+            try:
+                local_root = Path(local_app_data).resolve()
+                if (
+                    resolved.drive
+                    and local_root.drive
+                    and resolved.drive.upper() != local_root.drive.upper()
+                ):
+                    cache_dir = (
+                        local_root
+                        / "multimodal-misinfo-fyp"
+                        / "model-cache"
+                        / f"{resolved.name}-{expected_sha256[:16]}"
+                    )
+                    marker_path = cache_dir / ".verified"
+                    source_stat_path = cache_dir / ".source_stat"
+                    staged_weights = locate_weights_file(cache_dir)
+                    src_stat = weights_path.stat()
+                    src_stat_sig = f"{src_stat.st_size}:{src_stat.st_mtime_ns}"
+                    if (
+                        staged_weights is not None
+                        and marker_path.is_file()
+                        and marker_path.read_text(encoding="utf-8").strip() == expected_sha256
+                        and (
+                            not source_stat_path.is_file()
+                            or source_stat_path.read_text(encoding="utf-8").strip() == src_stat_sig
+                        )
+                        and sha256_file(staged_weights) == expected_sha256
+                    ):
+                        if not source_stat_path.is_file():
+                            source_stat_path.write_text(src_stat_sig, encoding="utf-8")
+                        return cache_dir, expected_sha256
+            except OSError:
+                pass
+    actual_sha = sha256_file(weights_path)
+    load_dir = (
+        stage_local_ntfs_model_dir(model_dir, actual_sha)
+        if expected_sha256 is None or actual_sha == expected_sha256
+        else model_dir
+    )
+    return load_dir, actual_sha
 
 
 def verify_entry_weights(registry: ModelRegistry, role: str) -> Path:
@@ -146,12 +217,17 @@ def verify_entry_weights(registry: ModelRegistry, role: str) -> Path:
         raise ModelDeliveryError(
             f"Weights file missing for registered role '{role}' in '{target_dir}'."
         )
-    actual_sha = sha256_file(weights_path)
-    if entry.weights_sha256 is not None and actual_sha != entry.weights_sha256:
-        raise ModelChecksumError(
-            f"SHA-256 mismatch for model role '{role}' at '{weights_path}': "
-            f"expected {entry.weights_sha256}, got {actual_sha}."
+    if entry.weights_sha256 is not None:
+        _, actual_sha = resolve_verified_ntfs_model_dir(
+            target_dir, weights_path, entry.weights_sha256
         )
+        if actual_sha != entry.weights_sha256:
+            raise ModelChecksumError(
+                f"SHA-256 mismatch for model role '{role}' at '{weights_path}': "
+                f"expected {entry.weights_sha256}, got {actual_sha}."
+            )
+    else:
+        sha256_file(weights_path)
     return weights_path
 
 

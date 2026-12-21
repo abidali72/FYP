@@ -28,10 +28,12 @@ from shared.interfaces import (
 )
 
 _service_lock = Lock()
-_cached_nlp: tuple[tuple[str, bool, int | None], NLPServiceProtocol] | None = None
+_cached_nlp: tuple[tuple[str, bool, int | None, bool], NLPServiceProtocol] | None = None
 _cached_vision: tuple[tuple[str, int | None, bool], VisionServiceProtocol] | None = None
-_cached_ocr: tuple[tuple[str, int | None], OCRServiceProtocol] | None = None
-_cached_geo: tuple[tuple[str, str, str, float, bool], GeolocationServiceProtocol] | None = None
+_cached_ocr: tuple[tuple[str, int | None, bool], OCRServiceProtocol] | None = None
+_cached_geo: tuple[tuple[str, str, str, float, bool, bool], GeolocationServiceProtocol] | None = (
+    None
+)
 _cached_fusion: FusionServiceProtocol | None = None
 _cached_sampler: VideoFrameSamplerProtocol | None = None
 _cached_nli_stance: tuple[tuple[str, int | None, bool, bool], object] | None = None
@@ -76,7 +78,7 @@ def get_nlp_service(settings: SettingsDep) -> NLPServiceProtocol:
     reg_path = settings.resolve_repo_path(settings.model_registry_path)
     mtime_ns = reg_path.stat().st_mtime_ns if reg_path.exists() else None
     commercial = settings.app_env in {"production", "staging"}
-    key = (str(reg_path), commercial, mtime_ns)
+    key = (str(reg_path), commercial, mtime_ns, settings.low_memory_inference)
     with _service_lock:
         if _cached_nlp is not None and _cached_nlp[0] == key:
             return _cached_nlp[1]
@@ -84,7 +86,11 @@ def get_nlp_service(settings: SettingsDep) -> NLPServiceProtocol:
         from ai.nlp.inference.service import NLPService
 
         instance = NLPService(
-            NLPConfig(registry_path=reg_path, require_commercial_classifiers=commercial)
+            NLPConfig(
+                registry_path=reg_path,
+                require_commercial_classifiers=commercial,
+                load_optional_classifiers=not settings.low_memory_inference,
+            )
         )
         _cached_nlp = (key, instance)
         return instance
@@ -143,6 +149,7 @@ def get_geolocation_service(settings: SettingsDep) -> GeolocationServiceProtocol
         settings.geocoder_user_agent,
         delay,
         settings.geocoder_allow_live,
+        settings.low_memory_inference,
     )
     with _service_lock:
         if _cached_geo is not None and _cached_geo[0] == key:
@@ -157,6 +164,8 @@ def get_geolocation_service(settings: SettingsDep) -> GeolocationServiceProtocol
                 min_delay_seconds=delay,
                 allow_live_nominatim=settings.geocoder_allow_live,
                 sqlite_cache_path=cache_path,
+                max_online_queries_per_call=5 if settings.low_memory_inference else 10,
+                timeout_seconds=3.5 if settings.low_memory_inference else 5.0,
             )
         )
         _cached_geo = (key, instance)
@@ -216,7 +225,15 @@ def get_nli_stance_classifier(settings: SettingsDep) -> object | None:
         entry = registry.get("verification_nli")
         fast_entry = registry.get("verification_nli_fast")
         instance: object | None = None
-        if entry is not None and fast_entry is not None and not settings.low_memory_inference:
+        prefer_fast_cpu = settings.low_memory_inference
+        if entry is not None and fast_entry is not None and not prefer_fast_cpu:
+            try:
+                import torch
+
+                prefer_fast_cpu = not bool(torch.cuda.is_available())
+            except ImportError:
+                prefer_fast_cpu = True
+        if entry is not None and fast_entry is not None and not prefer_fast_cpu:
             strong = TransformersNLIStanceClassifier(
                 model_dir=registry.resolve_path(entry),
                 expected_sha256=entry.weights_sha256,
@@ -239,11 +256,28 @@ def get_nli_stance_classifier(settings: SettingsDep) -> object | None:
                 instance = strong
             else:
                 instance = fast
+        elif fast_entry is not None:
+            fast = TransformersNLIStanceClassifier(
+                model_dir=registry.resolve_path(fast_entry),
+                expected_sha256=fast_entry.weights_sha256,
+                max_length=256,
+                batch_size=8,
+            )
+            if fast.is_available():
+                instance = fast
+            elif entry is not None:
+                instance = TransformersNLIStanceClassifier(
+                    model_dir=registry.resolve_path(entry),
+                    expected_sha256=entry.weights_sha256,
+                    max_length=256,
+                    batch_size=4,
+                )
         elif entry is not None:
             instance = TransformersNLIStanceClassifier(
                 model_dir=registry.resolve_path(entry),
                 expected_sha256=entry.weights_sha256,
-                batch_size=2 if settings.low_memory_inference else 8,
+                max_length=256 if settings.low_memory_inference else 512,
+                batch_size=4 if settings.low_memory_inference else 8,
             )
         _cached_nli_stance = (key, instance)
         return instance
@@ -534,6 +568,32 @@ def warm_up_services(settings: Settings) -> None:
             "Verification BERT embedder warmup skipped/failed.",
             extra={"error_type": type(exc).__name__},
         )
+
+    try:
+        from sklearn.cluster import HDBSCAN  # noqa: F401
+
+        steps.append(("event_clustering", "warmed"))
+    except Exception as exc:
+        log.warning(
+            "Event clustering warmup skipped/failed.",
+            extra={"error_type": type(exc).__name__},
+        )
+
+    if settings.verification_allow_live and settings.enable_open_news_rag:
+        try:
+            ver = get_verification_service(settings)
+            scraper = getattr(ver, "_publisher_scraper", None)
+            warm_feeds = getattr(scraper, "warm_feeds", None)
+            if callable(warm_feeds):
+                from threading import Thread
+
+                Thread(target=warm_feeds, name="rss-feed-warmup", daemon=True).start()
+                steps.append(("rss_feeds", "warming"))
+        except Exception as exc:
+            log.warning(
+                "RSS feed warmup skipped/failed.",
+                extra={"error_type": type(exc).__name__},
+            )
 
     if settings.low_memory_inference:
         # Translation, vision and OCR remain available on demand.

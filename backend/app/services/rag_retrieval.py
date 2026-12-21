@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import math
 import re
+import time
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -2259,6 +2260,7 @@ def rerank_evidence_passages(
     sentence_embedder: SentenceEmbedderProtocol | None = None,
     cross_encoder_reranker: CrossEncoderRerankerProtocol | None = None,
     coherence_out: dict[int, float] | None = None,
+    deadline: float | None = None,
 ) -> list[EvidencePassage]:
     """Rank evidence, group related stories, and score stance against the matched claim."""
     if not candidates or not claims:
@@ -2417,6 +2419,7 @@ def rerank_evidence_passages(
     if (
         cross_encoder_reranker is not None
         and len(scored_rows) > 1
+        and (deadline is None or (deadline - time.perf_counter()) >= 1.5)
         and cross_encoder_reranker.is_available()
     ):
         try:
@@ -2474,7 +2477,11 @@ def rerank_evidence_passages(
             break
 
     # Refine stance on final non-explicit passages with local NLI cross-encoder when available.
-    if nli_classifier is not None and selected:
+    if (
+        nli_classifier is not None
+        and selected
+        and (deadline is None or (deadline - time.perf_counter()) >= 1.5)
+    ):
         try:
             if nli_classifier.is_available():
                 nli_indices: list[int] = []
@@ -2663,7 +2670,11 @@ def rerank_evidence_passages(
                             sent_retry_pos.append(pos)
                             sent_retry_pairs.append((focused, claim_text))
 
-                        if sent_retry_pairs:
+                        if sent_retry_pairs and (
+                            deadline is None or (deadline - time.perf_counter()) >= 2.2
+                        ):
+                            sent_retry_pos = sent_retry_pos[:4]
+                            sent_retry_pairs = sent_retry_pairs[:4]
                             sent_results = nli_classifier.predict_stance_batch(sent_retry_pairs)
                             if len(sent_results) == len(sent_retry_pos):
                                 for pos, sent_nli in zip(sent_retry_pos, sent_results, strict=True):

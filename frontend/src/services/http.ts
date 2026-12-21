@@ -8,10 +8,10 @@ import { getSelectedWorkspace, selectWorkspace } from "./workspaceSelection";
 export const API_TIMEOUTS = {
   DEFAULT: 30_000,
   HEALTH: 10_000,
-  TEXT_ANALYSIS: 270_000,
+  TEXT_ANALYSIS: 65_000,
   IMAGE_ANALYSIS: 270_000,
   VIDEO_ANALYSIS: 370_000,
-  URL_ANALYSIS: 270_000,
+  URL_ANALYSIS: 65_000,
 } as const;
 
 export function resolveApiBaseUrl(rawUrl?: string): string {

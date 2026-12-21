@@ -26,6 +26,10 @@ services:
       # this when unset; keep explicit for clarity).
       OPENAPI_ENABLED: ${OPENAPI_ENABLED:-false}
       WARMUP_ON_STARTUP: ${WARMUP_ON_STARTUP:-true}
+      TEXT_ANALYSIS_TIMEOUT_SECONDS: ${TEXT_ANALYSIS_TIMEOUT_SECONDS:-60}
+      URL_ANALYSIS_TIMEOUT_SECONDS: ${URL_ANALYSIS_TIMEOUT_SECONDS:-60}
+      MODULE_TIMEOUT_SECONDS: ${MODULE_TIMEOUT_SECONDS:-45}
+      VERIFICATION_TIMEOUT_SECONDS: ${VERIFICATION_TIMEOUT_SECONDS:-45}
       # Trust only the Caddy service on the dedicated frontend network.
       FORWARDED_ALLOW_IPS: "172.29.247.2"
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-misinfo_db}

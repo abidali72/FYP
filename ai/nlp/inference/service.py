@@ -96,20 +96,32 @@ class NLPService:
                 role=self.config.credibility_role,
                 warnings=warnings,
             )
-            self._bias, states[self.config.media_bias_role] = self._resolve_classifier(
-                injected=self._injected_bias,
-                registry=registry,
-                role=self.config.media_bias_role,
-                warnings=warnings,
-            )
-            self._loaded_language, states[self.config.loaded_language_role] = (
-                self._resolve_classifier(
-                    injected=self._injected_loaded_language,
+            if self.config.load_optional_classifiers:
+                self._bias, states[self.config.media_bias_role] = self._resolve_classifier(
+                    injected=self._injected_bias,
                     registry=registry,
-                    role=self.config.loaded_language_role,
+                    role=self.config.media_bias_role,
                     warnings=warnings,
                 )
-            )
+                self._loaded_language, states[self.config.loaded_language_role] = (
+                    self._resolve_classifier(
+                        injected=self._injected_loaded_language,
+                        registry=registry,
+                        role=self.config.loaded_language_role,
+                        warnings=warnings,
+                    )
+                )
+            else:
+                self._bias = self._injected_bias
+                self._loaded_language = self._injected_loaded_language
+                states[self.config.media_bias_role] = (
+                    "loaded" if self._injected_bias is not None else "disabled_low_memory"
+                )
+                states[self.config.loaded_language_role] = (
+                    "loaded"
+                    if self._injected_loaded_language is not None
+                    else "disabled_low_memory"
+                )
 
             if self._injected_ner is not None:
                 self._ner = self._injected_ner

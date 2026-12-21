@@ -36,6 +36,7 @@ class NLPConfig(ContractBaseModel):
     batch_size: int = Field(default=16, ge=1, le=256)
 
     enable_explanations: bool = True
+    load_optional_classifiers: bool = True
     max_explanation_sentences: int = Field(default=8, ge=1, le=32)
     max_evidence_spans: int = Field(default=5, ge=1, le=10)
 

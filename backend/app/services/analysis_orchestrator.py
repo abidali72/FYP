@@ -497,18 +497,78 @@ class AnalysisOrchestrator:
         entities: Sequence[NamedEntity] | None = None,
         source_url: str | None = None,
         skip_cache: bool = False,
+        timeout_seconds: float | None = None,
     ) -> EvidenceVerificationResult:
+        effective_timeout = (
+            max(1.0, min(self._settings.verification_timeout_seconds, timeout_seconds))
+            if timeout_seconds is not None
+            else self._settings.verification_timeout_seconds
+        )
+        kwargs: dict[str, object] = {
+            "text": text,
+            "title": title,
+            "entities": entities,
+            "source_url": source_url,
+            "skip_cache": skip_cache,
+        }
+        if isinstance(self._verification, EvidenceVerificationService):
+            kwargs["timeout_seconds"] = effective_timeout
         return _run_with_timeout(
-            lambda: self._verification.verify(
-                text=text,
-                title=title,
-                entities=entities,
-                source_url=source_url,
-                skip_cache=skip_cache,
-            ),
-            timeout_seconds=self._settings.verification_timeout_seconds,
+            lambda: self._verification.verify(**kwargs),  # type: ignore[arg-type]
+            timeout_seconds=effective_timeout,
             on_failure=_fallback_verification,
         )
+
+    def _run_geo_and_verification(
+        self,
+        *,
+        entities: Sequence[NamedEntity] | None,
+        geo_user_text: str | None,
+        geo_ocr_text: str | None,
+        exif_gps: object = None,
+        verify_text: str | None,
+        verify_title: str | None = None,
+        source_url: str | None = None,
+        skip_cache: bool = False,
+        geo_timeout: float,
+        verify_timeout: float,
+    ) -> tuple[GeolocationResult, EvidenceVerificationResult]:
+        """Run independent Geolocation and Evidence Verification stages concurrently."""
+        stage_started = time.perf_counter()
+        geo_deadline = stage_started + max(0.5, geo_timeout)
+        verify_deadline = stage_started + max(0.5, verify_timeout)
+        pool = ThreadPoolExecutor(max_workers=2)
+        geo_future = pool.submit(
+            self._geo.analyze,
+            entities=entities,
+            user_text=geo_user_text,
+            ocr_text=geo_ocr_text,
+            exif_gps=exif_gps,  # type: ignore[arg-type]
+        )
+        ver_kwargs: dict[str, object] = {
+            "text": verify_text,
+            "title": verify_title,
+            "entities": entities,
+            "source_url": source_url,
+            "skip_cache": skip_cache,
+        }
+        if isinstance(self._verification, EvidenceVerificationService):
+            ver_kwargs["timeout_seconds"] = max(1.0, verify_timeout)
+        ver_future = pool.submit(self._verification.verify, **ver_kwargs)  # type: ignore[arg-type]
+        try:
+            geo_res = _await_future(
+                geo_future,
+                timeout_seconds=max(0.0, geo_deadline - time.perf_counter()),
+                on_failure=_fallback_geo,
+            )
+            verification_res = _await_future(
+                ver_future,
+                timeout_seconds=max(0.0, verify_deadline - time.perf_counter()),
+                on_failure=_fallback_verification,
+            )
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+        return geo_res, verification_res
 
     def _run_image_vision_and_ocr(
         self,
@@ -824,11 +884,12 @@ class AnalysisOrchestrator:
             )
 
         mod_timeout = self._settings.module_timeout_seconds
+        req_deadline = started + self._settings.text_analysis_timeout_seconds
         _raise_if_cancelled(cancel_event)
         nlp_input_text, was_urdu_translated = self._translate_for_nlp_if_urdu(cleaned_text)
         nlp_res = _run_with_timeout(
             lambda: self._nlp.analyze(user_text=nlp_input_text, ocr_text=None),
-            timeout_seconds=mod_timeout,
+            timeout_seconds=min(mod_timeout, 25.0),
             on_failure=_fallback_nlp,
         )
         if was_urdu_translated and "translated_urdu_input_for_nlp" not in nlp_res.warnings:
@@ -837,22 +898,16 @@ class AnalysisOrchestrator:
             )
         _raise_if_cancelled(cancel_event)
         passed_entities = nlp_res.entities if nlp_res.sub_models else None
-        geo_res = _run_with_timeout(
-            lambda: self._geo.analyze(
-                entities=passed_entities,
-                user_text=nlp_input_text,
-                ocr_text=None,
-                exif_gps=None,
-            ),
-            timeout_seconds=mod_timeout,
-            on_failure=_fallback_geo,
-        )
-        _raise_if_cancelled(cancel_event)
-
-        verification_res = self._run_verification_safely(
-            text=nlp_input_text if was_urdu_translated else cleaned_text,
-            skip_cache=request.skip_cache,
+        remaining_budget = max(1.0, req_deadline - time.perf_counter() - 2.0)
+        geo_res, verification_res = self._run_geo_and_verification(
             entities=passed_entities,
+            geo_user_text=nlp_input_text,
+            geo_ocr_text=None,
+            exif_gps=None,
+            verify_text=nlp_input_text if was_urdu_translated else cleaned_text,
+            skip_cache=request.skip_cache,
+            geo_timeout=min(mod_timeout, 12.0, remaining_budget),
+            verify_timeout=min(self._settings.verification_timeout_seconds, remaining_budget),
         )
         _raise_if_cancelled(cancel_event)
 
@@ -1064,22 +1119,19 @@ class AnalysisOrchestrator:
         ocr_in_nlp = bool(forwarded_ocr and nlp_res.status in _PREDICTIVE_STATUSES)
         exif_gps = vision_res.exif.gps if (vision_res.exif and vision_res.exif.gps) else None
         passed_entities = nlp_res.entities if nlp_res.sub_models else None
-        geo_res = _run_with_timeout(
-            lambda: self._geo.analyze(
-                entities=passed_entities,
-                user_text=cleaned_caption,
-                ocr_text=forwarded_ocr,
-                exif_gps=exif_gps,
-            ),
-            timeout_seconds=mod_timeout,
-            on_failure=_fallback_geo,
-        )
-        _raise_if_cancelled(cancel_event)
         combined_text = " ".join(p for p in (cleaned_caption, forwarded_ocr) if p).strip() or None
-        verification_res = self._run_verification_safely(
-            text=combined_text,
-            skip_cache=skip_cache,
+        remaining_budget = max(
+            1.0, started + self._settings.image_analysis_timeout_seconds - time.perf_counter() - 2.0
+        )
+        geo_res, verification_res = self._run_geo_and_verification(
             entities=passed_entities,
+            geo_user_text=cleaned_caption,
+            geo_ocr_text=forwarded_ocr,
+            exif_gps=exif_gps,
+            verify_text=combined_text,
+            skip_cache=skip_cache,
+            geo_timeout=min(mod_timeout, 12.0, remaining_budget),
+            verify_timeout=min(self._settings.verification_timeout_seconds, remaining_budget),
         )
         _raise_if_cancelled(cancel_event)
 
@@ -1401,22 +1453,19 @@ class AnalysisOrchestrator:
         _raise_if_cancelled(cancel_event)
         ocr_in_nlp = bool(forwarded_ocr and nlp_res.status in _PREDICTIVE_STATUSES)
         passed_entities = nlp_res.entities if nlp_res.sub_models else None
-        geo_res = _run_with_timeout(
-            lambda: self._geo.analyze(
-                entities=passed_entities,
-                user_text=cleaned_caption,
-                ocr_text=media_text,
-                exif_gps=None,
-            ),
-            timeout_seconds=mod_timeout,
-            on_failure=_fallback_geo,
-        )
-        _raise_if_cancelled(cancel_event)
         combined_text = " ".join(p for p in (cleaned_caption, media_text) if p).strip() or None
-        verification_res = self._run_verification_safely(
-            text=combined_text,
-            skip_cache=skip_cache,
+        remaining_budget = max(
+            1.0, started + self._settings.video_analysis_timeout_seconds - time.perf_counter() - 2.0
+        )
+        geo_res, verification_res = self._run_geo_and_verification(
             entities=passed_entities,
+            geo_user_text=cleaned_caption,
+            geo_ocr_text=media_text,
+            exif_gps=None,
+            verify_text=combined_text,
+            skip_cache=skip_cache,
+            geo_timeout=min(mod_timeout, 12.0, remaining_budget),
+            verify_timeout=min(self._settings.verification_timeout_seconds, remaining_budget),
         )
         _raise_if_cancelled(cancel_event)
 
@@ -1812,9 +1861,10 @@ class AnalysisOrchestrator:
         nlp_input_text, was_urdu_translated = self._translate_for_nlp_if_urdu(
             fetched.extracted_text
         )
+        req_deadline = started + self._settings.url_analysis_timeout_seconds
         nlp_res = _run_with_timeout(
             lambda: self._nlp.analyze(user_text=nlp_input_text, ocr_text=forwarded_ocr),
-            timeout_seconds=mod_timeout,
+            timeout_seconds=min(mod_timeout, 25.0),
             on_failure=_fallback_nlp,
         )
         if was_urdu_translated and "translated_urdu_input_for_nlp" not in nlp_res.warnings:
@@ -1825,23 +1875,18 @@ class AnalysisOrchestrator:
         ocr_in_nlp = bool(forwarded_ocr and nlp_res.status in _PREDICTIVE_STATUSES)
         exif_gps = vision_res.exif.gps if (vision_res.exif and vision_res.exif.gps) else None
         passed_entities = nlp_res.entities if nlp_res.sub_models else None
-        geo_res = _run_with_timeout(
-            lambda: self._geo.analyze(
-                entities=passed_entities,
-                user_text=nlp_input_text,
-                ocr_text=forwarded_ocr,
-                exif_gps=exif_gps,
-            ),
-            timeout_seconds=mod_timeout,
-            on_failure=_fallback_geo,
-        )
-        _raise_if_cancelled(cancel_event)
-        verification_res = self._run_verification_safely(
-            text=nlp_input_text if was_urdu_translated else fetched.extracted_text,
-            skip_cache=request.skip_cache,
-            title=fetched.page_title,
+        remaining_budget = max(1.0, req_deadline - time.perf_counter() - 2.0)
+        geo_res, verification_res = self._run_geo_and_verification(
             entities=passed_entities,
+            geo_user_text=nlp_input_text,
+            geo_ocr_text=forwarded_ocr,
+            exif_gps=exif_gps,
+            verify_text=nlp_input_text if was_urdu_translated else fetched.extracted_text,
+            verify_title=fetched.page_title,
             source_url=fetched.final_url,
+            skip_cache=request.skip_cache,
+            geo_timeout=min(mod_timeout, 12.0, remaining_budget),
+            verify_timeout=min(self._settings.verification_timeout_seconds, remaining_budget),
         )
         _raise_if_cancelled(cancel_event)
 

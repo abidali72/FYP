@@ -8,7 +8,7 @@ import re
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ALL_COMPLETED, FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
@@ -348,12 +348,13 @@ class EvidenceVerificationService:
         self._cache_lock = Lock()
         self._cache: OrderedDict[str, tuple[float, EvidenceVerificationResult]] = OrderedDict()
 
-    def _create_client(self) -> httpx.Client:
+    def _create_client(self, *, timeout_override: float | None = None) -> httpx.Client:
         if self._client_factory is not None:
             return self._client_factory()
-        per_call_timeout = min(self._timeout_seconds, 6.0)
+        cap = min(self._timeout_seconds, 4.0)
+        per_call_timeout = max(0.8, min(cap, timeout_override)) if timeout_override else cap
         return httpx.Client(
-            timeout=httpx.Timeout(per_call_timeout, connect=min(4.0, per_call_timeout)),
+            timeout=httpx.Timeout(per_call_timeout, connect=min(2.5, per_call_timeout)),
             trust_env=False,
             transport=PublicHTTPTransport(timeout_seconds=per_call_timeout),
             follow_redirects=False,
@@ -1215,49 +1216,70 @@ class EvidenceVerificationService:
         articles: Sequence[NewsCoverageArticle],
         *,
         started: float,
+        deadline: float | None = None,
+        existing_bodies: int = 0,
     ) -> dict[str, tuple[str, ...]]:
-        """Best-effort lead paragraph extraction for thin direct publisher URLs within budget."""
-        remaining = self._timeout_seconds - (time.perf_counter() - started)
-        if remaining < 8.0 or not articles:
+        """Best-effort parallel lead paragraph extraction for thin direct publisher URLs."""
+        effective_deadline = deadline if deadline is not None else (started + self._timeout_seconds)
+        remaining = effective_deadline - time.perf_counter()
+        if remaining < 4.0 or not articles:
+            return {}
+        if self._low_memory and existing_bodies >= 2:
             return {}
 
         targets: list[NewsCoverageArticle] = []
+        max_targets = 3 if self._low_memory else 5
         for art in articles:
             host = (urlparse(art.url).hostname or "").lower()
             if not host or host == "news.google.com":
                 continue
             if _is_title_only_description(art.title, art.description):
                 targets.append(art)
-            if len(targets) >= 5:
+            if len(targets) >= max_targets:
                 break
         if not targets:
             return {}
 
+        fetch_timeout = min(1.8, max(0.8, remaining - 1.5))
+        stage_budget = min(1.8, max(0.8, remaining - 1.5))
+
+        def _fetch_one(art: NewsCoverageArticle) -> tuple[str, tuple[str, ...]] | None:
+            try:
+                with self._create_client(timeout_override=fetch_timeout) as client:
+                    resp = client.get(art.url, timeout=fetch_timeout)
+                    ctype = (resp.headers.get("content-type") or "").lower()
+                    if resp.status_code != 200 or ("html" not in ctype and ctype):
+                        return None
+                    paras = _extract_article_paragraphs_html(resp.text)
+                    if paras:
+                        chunks = chunk_extract_passages(
+                            "\n\n".join(paras),
+                            max_chars=460,
+                            max_chunks=2,
+                            overlap_sentences=0,
+                        )
+                        if chunks:
+                            return art.url, tuple(chunks)
+            except Exception:
+                return None
+            return None
+
         passages_out: dict[str, tuple[str, ...]] = {}
+        pool = ThreadPoolExecutor(max_workers=min(4, len(targets)))
         try:
-            with self._create_client() as client:
-                for art in targets:
-                    if (self._timeout_seconds - (time.perf_counter() - started)) < 5.0:
-                        break
-                    try:
-                        resp = client.get(art.url, timeout=min(2.5, self._timeout_seconds / 4.0))
-                        ctype = (resp.headers.get("content-type") or "").lower()
-                        if resp.status_code != 200 or ("html" not in ctype and ctype):
-                            continue
-                        paras = _extract_article_paragraphs_html(resp.text)
-                        if paras:
-                            chunks = chunk_extract_passages(
-                                "\n\n".join(paras),
-                                max_chars=460,
-                                max_chunks=2,
-                                overlap_sentences=0,
-                            )
-                            if chunks:
-                                passages_out[art.url] = tuple(chunks)
-                    except Exception:
-                        continue
-        except Exception:
-            return passages_out
+            futures = [pool.submit(_fetch_one, art) for art in targets]
+            done, _ = wait(futures, timeout=stage_budget)
+            for fut in futures:
+                if fut not in done:
+                    continue
+                try:
+                    item = fut.result()
+                except Exception:
+                    continue
+                if item is not None:
+                    passages_out[item[0]] = item[1]
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
         return passages_out
 
     def _run_news(
@@ -1291,11 +1313,104 @@ class EvidenceVerificationService:
             )
 
         exclude_norm = _normalize_compare_url(exclude_url)
+
+        def _fetch_google_rss() -> NewsVerificationSourceResult:
+            try:
+                return self._query_google_news_rss(
+                    news_query, claim_text=claim_text, exclude_norm=exclude_norm
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Google News RSS lookup failed; trying multi-source open web fallback.",
+                    extra={"error_type": type(exc).__name__},
+                )
+                return NewsVerificationSourceResult(
+                    status="error",
+                    status_reason=f"Google News RSS lookup failed ({type(exc).__name__}).",
+                    provider="google_news_rss",
+                    query=news_query,
+                )
+
+        def _fetch_gdelt_safe() -> NewsVerificationSourceResult | None:
+            try:
+                return self._query_gdelt(
+                    news_query, claim_text=claim_text, exclude_norm=exclude_norm
+                )
+            except Exception:
+                return None
+
+        # Query open news providers concurrently and exit early once usable results arrive.
+        news_started = time.perf_counter()
+        news_budget = min(self._timeout_seconds, 3.2) if self._client_factory is None else 10.0
+        news_deadline = news_started + news_budget
         rss_res: NewsVerificationSourceResult | None = None
+        bing_res = NewsVerificationSourceResult(
+            status="error",
+            status_reason="Bing News RSS lookup timed out.",
+            provider="bing_news_rss",
+            query=news_query,
+        )
+        gdelt_res: NewsVerificationSourceResult | None = None
+        pool = ThreadPoolExecutor(max_workers=3)
         try:
-            rss_res = self._query_google_news_rss(
-                news_query, claim_text=claim_text, exclude_norm=exclude_norm
+            f_google = pool.submit(_fetch_google_rss)
+            f_bing = pool.submit(
+                self._query_bing_news_rss,
+                news_query,
+                claim_text=claim_text,
+                exclude_norm=exclude_norm,
             )
+            f_gdelt = pool.submit(_fetch_gdelt_safe)
+            pending_news: set[Future[object]] = {f_google, f_bing, f_gdelt}  # type: ignore[assignment]
+            done_news: set[Future[object]] = set()
+            while pending_news:
+                rem = news_deadline - time.perf_counter()
+                if rem <= 0:
+                    break
+                step_done, pending_news = wait(
+                    pending_news,
+                    timeout=rem,
+                    return_when=FIRST_COMPLETED if self._client_factory is None else ALL_COMPLETED,
+                )
+                done_news.update(step_done)
+                if not step_done:
+                    break
+                if self._client_factory is None:
+                    if f_google in done_news:
+                        g_out = f_google.result()
+                        if g_out.status == "error" and "DTD/ENTITY" in (g_out.status_reason or ""):
+                            break
+                        if g_out.status == "available" and any(
+                            urlparse(art.url).hostname not in {None, "news.google.com"}
+                            for art in g_out.articles
+                        ):
+                            break
+                    elapsed_news = time.perf_counter() - news_started
+                    if elapsed_news >= 1.6:
+                        fast_direct = 0
+                        if f_bing in done_news:
+                            fast_direct += len(f_bing.result().articles)
+                        if f_gdelt in done_news and f_gdelt.result() is not None:
+                            fast_direct += len(f_gdelt.result().articles)  # type: ignore[union-attr]
+                        if fast_direct >= 3:
+                            break
+            if f_google in done_news:
+                rss_res = f_google.result()
+            else:
+                rss_res = NewsVerificationSourceResult(
+                    status="error",
+                    status_reason="Google News RSS lookup timed out.",
+                    provider="google_news_rss",
+                    query=news_query,
+                )
+            if f_bing in done_news:
+                bing_res = f_bing.result()
+            if f_gdelt in done_news:
+                gdelt_res = f_gdelt.result()
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+
+        if rss_res is not None:
             if rss_res.status == "error" and "DTD/ENTITY" in (rss_res.status_reason or ""):
                 return rss_res
             if rss_res.status == "available" and rss_res.articles:
@@ -1305,19 +1420,8 @@ class EvidenceVerificationService:
                 )
                 if has_direct_urls:
                     return rss_res
-        except Exception as exc:
-            logger.warning(
-                "Google News RSS lookup failed; trying multi-source open web fallback.",
-                extra={"error_type": type(exc).__name__},
-            )
-            rss_res = NewsVerificationSourceResult(
-                status="error",
-                status_reason=f"Google News RSS lookup failed ({type(exc).__name__}).",
-                provider="google_news_rss",
-                query=news_query,
-            )
 
-        # Multi-source direct-URL retrieval: Bing RSS + GDELT + DuckDuckGo Lite (+ fact-check)
+        # Multi-source direct-URL retrieval: Bing RSS + GDELT (+ optional fact-check)
         combined: list[NewsCoverageArticle] = []
         seen_urls: set[str] = set()
         seen_titles: set[str] = set()
@@ -1348,20 +1452,14 @@ class EvidenceVerificationService:
             if added_any and source_res.provider and source_res.provider not in direct_providers:
                 direct_providers.append(source_res.provider)
 
-        bing_res = self._query_bing_news_rss(
-            news_query, claim_text=claim_text, exclude_norm=exclude_norm
-        )
         _append_articles(bing_res)
-
-        try:
-            gdelt_res: NewsVerificationSourceResult | None = self._query_gdelt(
-                news_query, claim_text=claim_text, exclude_norm=exclude_norm
-            )
-        except Exception:
-            gdelt_res = None
         _append_articles(gdelt_res)
 
-        if len(combined) < 5 and "fact" not in news_query.lower():
+        if (
+            len(combined) < (2 if self._low_memory else 5)
+            and "fact" not in news_query.lower()
+            and self._timeout_seconds >= 6.0
+        ):
             bing_fc_res = self._query_bing_news_rss(
                 f"{news_query} fact check",
                 claim_text=claim_text,
@@ -1421,14 +1519,18 @@ class EvidenceVerificationService:
         source_url: str | None,
         started: float,
         ranking_reserve: float = 0.0,
+        deadline: float | None = None,
     ) -> NewsVerificationSourceResult | None:
         """Make one targeted search when the leading claims lack direct evidence."""
-        providers = 3 if self._enable_newsapi and self._newsapi_api_key else 2
-        lookup_budget = providers * min(self._timeout_seconds, 6.0) + ranking_reserve
+        # Providers run concurrently inside _run_news(), so budget is one parallel wave.
+        effective_deadline = deadline if deadline is not None else (started + self._timeout_seconds)
+        if self._client_factory is None and len(passages) >= 2:
+            return None
+        lookup_budget = min(self._timeout_seconds, 3.2) + ranking_reserve
         if not (
             self._enable_adaptive_news
             and claims
-            and self._timeout_seconds - (time.perf_counter() - started) > lookup_budget + 1.0
+            and (effective_deadline - time.perf_counter()) > lookup_budget + 1.0
         ):
             return None
         if result.status == "error" and "DTD/ENTITY" in (result.status_reason or ""):
@@ -1520,9 +1622,16 @@ class EvidenceVerificationService:
         source_url: str | None = None,
         skip_cache: bool = False,
         include_title_as_claim: bool = True,
+        timeout_seconds: float | None = None,
     ) -> EvidenceVerificationResult:
         """Run concurrent multi-source RAG verification without throwing to callers."""
         started = time.perf_counter()
+        effective_timeout = (
+            max(1.0, min(self._timeout_seconds, float(timeout_seconds)))
+            if timeout_seconds is not None
+            else self._timeout_seconds
+        )
+        deadline = started + effective_timeout
         cleaned_text = (text or "").strip()
         if not cleaned_text:
             return EvidenceVerificationResult(
@@ -1599,7 +1708,17 @@ class EvidenceVerificationService:
         )
         lead_claim = claim_queries[0] if claim_queries else (verify_title or news_query)
 
-        with ThreadPoolExecutor(max_workers=5) as pool:
+        lookup_budget = (
+            min(4.5, max(3.0, effective_timeout * 0.30))
+            if self._client_factory is None
+            else max(1.0, effective_timeout - 0.5)
+        )
+        lookup_deadline = min(deadline - 2.0, time.perf_counter() + lookup_budget)
+        if lookup_deadline <= time.perf_counter():
+            lookup_deadline = deadline
+
+        pool = ThreadPoolExecutor(max_workers=5)
+        try:
             cb_future = pool.submit(self._run_claimbuster, verify_text)
             fc_future = pool.submit(self._run_fact_check, claim_queries)
             news_future = pool.submit(
@@ -1613,25 +1732,138 @@ class EvidenceVerificationService:
                 if self._enable_wikipedia_rag
                 else None
             )
-            publisher_future = (
-                pool.submit(self._publisher_scraper.discover, claim_queries, original=cleaned_text)
-                if self._publisher_scraper and claim_queries
-                else None
-            )
+            publisher_future: Future[list[NewsCoverageArticle]] | None = None
+            if self._publisher_scraper and claim_queries:
+                if self._client_factory is None:
+                    publisher_future = pool.submit(
+                        self._publisher_scraper.discover,
+                        claim_queries,
+                        original=cleaned_text,
+                        deadline=lookup_deadline,
+                    )
+                else:
+                    publisher_future = pool.submit(
+                        self._publisher_scraper.discover,
+                        claim_queries,
+                        original=cleaned_text,
+                    )
 
-            claimbuster_res = cb_future.result()
-            fact_check_res = fc_future.result()
-            news_res = news_future.result()
-            knowledge_res = wiki_future.result() if wiki_future is not None else None
-            discovered = publisher_future.result() if publisher_future is not None else []
+            pending_futs: set[Future[object]] = {  # type: ignore[assignment]
+                f for f in (cb_future, fc_future, news_future, wiki_future, publisher_future) if f
+            }
+            done: set[Future[object]] = set()
+            while pending_futs:
+                rem = lookup_deadline - time.perf_counter()
+                if rem <= 0:
+                    break
+                step_done, pending_futs = wait(
+                    pending_futs,
+                    timeout=rem,
+                    return_when=FIRST_COMPLETED if self._client_factory is None else ALL_COMPLETED,
+                )
+                done.update(step_done)
+                if not step_done:
+                    break
+                if self._client_factory is None:
+                    elapsed_lookup = time.perf_counter() - started
+                    has_news = news_future in done and bool(news_future.result().articles)
+                    has_pub = (
+                        publisher_future is not None
+                        and publisher_future in done
+                        and bool(publisher_future.result())
+                    )
+                    wiki_ready = wiki_future is None or wiki_future in done
+                    cb_ready = cb_future in done
+                    fc_ready = fc_future in done
+                    # Return early once fast live sources form a quorum instead of waiting.
+                    if (
+                        elapsed_lookup >= 1.8
+                        and (has_news or has_pub)
+                        and wiki_ready
+                        and cb_ready
+                        and fc_ready
+                    ):
+                        break
+                    if (
+                        elapsed_lookup >= 2.8
+                        and news_future in done
+                        and (publisher_future is None or publisher_future in done)
+                    ):
+                        break
+
+            claimbuster_res = (
+                cb_future.result()
+                if cb_future in done
+                else ClaimBusterSourceResult(
+                    status="unavailable" if not self._claimbuster_api_key else "error",
+                    status_reason=(
+                        "ClaimBuster API key not configured; built-in claim extractor used instead."
+                        if not self._claimbuster_api_key
+                        else "ClaimBuster lookup timed out."
+                    ),
+                )
+            )
+            fact_check_res = (
+                fc_future.result()
+                if fc_future in done
+                else FactCheckSourceResult(
+                    status="unavailable" if not self._google_fact_check_api_key else "error",
+                    status_reason=(
+                        "Optional GOOGLE_FACT_CHECK_API_KEY is not configured."
+                        if not self._google_fact_check_api_key
+                        else "Google Fact Check lookup timed out."
+                    ),
+                )
+            )
+            news_res = (
+                news_future.result()
+                if news_future in done
+                else NewsVerificationSourceResult(
+                    status="error",
+                    status_reason="Open news lookup exceeded the retrieval time budget.",
+                    provider="google_news_rss",
+                    query=news_query,
+                )
+            )
+            knowledge_res = (
+                wiki_future.result()
+                if wiki_future is not None and wiki_future in done
+                else (
+                    KnowledgeSourceResult(
+                        status="error",
+                        status_reason="Wikipedia lookup exceeded the retrieval time budget.",
+                    )
+                    if wiki_future is not None
+                    else None
+                )
+            )
+            discovered = (
+                publisher_future.result()
+                if publisher_future is not None and publisher_future in done
+                else []
+            )
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
 
         lookup_finished = time.perf_counter()
         publisher_labels: dict[str, str] = {}
         publisher_passages: dict[str, tuple[str, ...]] = {}
-        if self._publisher_scraper and claim_queries:
-            news_res, publisher_labels, publisher_passages = self._publisher_scraper.enrich(
-                news_res, discovered, claim_queries, source_url
+        if self._publisher_scraper and claim_queries and (deadline - time.perf_counter()) >= 3.0:
+            rich_descriptions = sum(
+                1
+                for art in (*discovered, *news_res.articles)
+                if art.description and len(art.description.strip()) >= 120
             )
+            if self._client_factory is None:
+                if not (self._low_memory and rich_descriptions >= 4):
+                    enrich_deadline = min(deadline - 3.0, time.perf_counter() + 2.5)
+                    news_res, publisher_labels, publisher_passages = self._publisher_scraper.enrich(
+                        news_res, discovered, claim_queries, source_url, deadline=enrich_deadline
+                    )
+            else:
+                news_res, publisher_labels, publisher_passages = self._publisher_scraper.enrich(
+                    news_res, discovered, claim_queries, source_url
+                )
 
         external_scores = {c.sentence.lower(): c.score for c in claimbuster_res.top_claims}
         prioritized_claims = extract_prioritized_claims(
@@ -1709,6 +1941,8 @@ class EvidenceVerificationService:
             direct_snippets = self._enrich_direct_article_passages(
                 news_res.articles,
                 started=started,
+                deadline=deadline,
+                existing_bodies=len(publisher_passages),
             )
             for url_key, chunks in direct_snippets.items():
                 publisher_passages.setdefault(url_key, chunks)
@@ -1725,6 +1959,7 @@ class EvidenceVerificationService:
             sentence_embedder=self._sentence_embedder,
             cross_encoder_reranker=self._cross_encoder_reranker,
             coherence_out=cluster_coherence,
+            deadline=deadline,
         )
         ranking_finished = time.perf_counter()
         logger.info(
@@ -1745,16 +1980,23 @@ class EvidenceVerificationService:
             source_url=source_url,
             started=started,
             ranking_reserve=ranking_finished - ranking_started,
+            deadline=deadline,
         )
         if followup and followup.articles:
-            if (
-                self._publisher_scraper
-                and claim_queries
-                and self._timeout_seconds - (time.perf_counter() - started) > 12.0
-            ):
-                followup, labels, snippets = self._publisher_scraper.enrich(
-                    followup, (), claim_queries, source_url
-                )
+            if self._publisher_scraper and claim_queries and (deadline - time.perf_counter()) > 8.0:
+                if self._client_factory is None:
+                    followup_enrich_deadline = min(deadline - 3.0, time.perf_counter() + 2.2)
+                    followup, labels, snippets = self._publisher_scraper.enrich(
+                        followup,
+                        (),
+                        claim_queries,
+                        source_url,
+                        deadline=followup_enrich_deadline,
+                    )
+                else:
+                    followup, labels, snippets = self._publisher_scraper.enrich(
+                        followup, (), claim_queries, source_url
+                    )
                 publisher_labels.update(labels)
                 publisher_passages.update(snippets)
             seen = {news_story_key(article.url) for article in news_res.articles}
@@ -1793,6 +2035,7 @@ class EvidenceVerificationService:
                     sentence_embedder=self._sentence_embedder,
                     cross_encoder_reranker=self._cross_encoder_reranker,
                     coherence_out=cluster_coherence,
+                    deadline=deadline,
                 )
 
         # Backfill passage-derived relevance/stance onto structured source items.

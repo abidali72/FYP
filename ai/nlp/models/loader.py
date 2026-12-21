@@ -4,8 +4,8 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Protocol
 
-from ai.base.fetch import stage_local_ntfs_model_dir
-from ai.base.registry import ModelRegistry, RegistryEntry, sha256_file
+from ai.base.fetch import resolve_verified_ntfs_model_dir
+from ai.base.registry import ModelRegistry, RegistryEntry
 from ai.base.transformers_runtime import transformers_import_lock
 from ai.nlp.config import NLPConfig
 from ai.nlp.models.errors import (
@@ -235,17 +235,20 @@ def load_sequence_classifier(
 
     card = NLPModelCard.load(resolved_dir)
     weights_file = find_weights_file(resolved_dir)
-    computed_sha: str | None = sha256_file(weights_file) if weights_file is not None else None
-
     target_sha = expected_sha256 or (
         registry_entry.weights_sha256 if registry_entry is not None else None
     )
+    if weights_file is not None:
+        load_dir, computed_sha = resolve_verified_ntfs_model_dir(
+            resolved_dir, weights_file, target_sha
+        )
+    else:
+        load_dir, computed_sha = resolved_dir, None
+
     if target_sha is not None and (weights_file is None or computed_sha != target_sha):
         raise ModelIntegrityError(
             f"SHA-256 verification failed for model directory '{resolved_dir}'."
         )
-
-    load_dir = stage_local_ntfs_model_dir(resolved_dir, computed_sha)
 
     import torch
 

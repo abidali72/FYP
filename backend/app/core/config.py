@@ -120,11 +120,11 @@ class Settings(BaseSettings):
     geocoder_allow_live: bool = True
     geocoder_cache_path: Path | None = None
 
-    text_analysis_timeout_seconds: float = Field(default=90.0, gt=0.0, le=300.0)
+    text_analysis_timeout_seconds: float = Field(default=60.0, gt=0.0, le=300.0)
     image_analysis_timeout_seconds: float = Field(default=120.0, gt=0.0, le=300.0)
     video_analysis_timeout_seconds: float = Field(default=180.0, gt=0.0, le=600.0)
-    url_analysis_timeout_seconds: float = Field(default=110.0, gt=0.0, le=300.0)
-    module_timeout_seconds: float = Field(default=75.0, gt=0.0, le=300.0)
+    url_analysis_timeout_seconds: float = Field(default=60.0, gt=0.0, le=300.0)
+    module_timeout_seconds: float = Field(default=45.0, gt=0.0, le=300.0)
     warmup_on_startup: bool = Field(default=False)
     low_memory_inference: bool = False
 
@@ -139,7 +139,7 @@ class Settings(BaseSettings):
     auth_session_hours: int = Field(default=8, ge=1, le=24)
 
     # External Verification & RAG Sources (open sources run keyless; keys optional)
-    verification_timeout_seconds: float = Field(default=60.0, gt=0.5, le=120.0)
+    verification_timeout_seconds: float = Field(default=45.0, gt=0.5, le=120.0)
     verification_allow_live: bool = True
     enable_decisive_verification: bool | None = None
     enable_wikipedia_rag: bool = True
