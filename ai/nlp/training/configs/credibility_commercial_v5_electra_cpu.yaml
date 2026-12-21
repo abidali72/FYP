@@ -1,0 +1,56 @@
+# Clean commercial-licensed CPU fine-tuning config (v5):
+# - google/electra-small-discriminator (Apache-2.0)
+# - chengxuphd/liar2 (Apache-2.0) + quote-repaired OpenMed/PubHealth-Processed (MIT)
+# - Excludes noisy Intel/misinformation-guard and asymmetric punctuation augmentation
+# - Equal (source, label) loss weighting eliminates domain-to-label shortcuts
+task: credibility
+model_id: electra-small-credibility-commercial-v5
+version: "5.0.0"
+base_model: google/electra-small-discriminator
+
+dataset:
+  loader: generic
+  label_scheme: FAKENEWSNET_BINARY
+  train_path: datasets/processed/credibility_commercial_v5/train.tsv
+  valid_path: datasets/processed/credibility_commercial_v5/valid.tsv
+  test_path: datasets/processed/credibility_commercial_v5/test.tsv
+  text_field: text
+  label_field: label
+  split_field: split
+  id_field: id
+  source_field: source
+  source_dataset: credibility_commercial_v5
+
+labels:
+  - reliable
+  - fake
+
+label_polarity:
+  reliable: reliable
+  fake: fake
+
+max_length: 160
+batch_size: 32
+eval_batch_size: 64
+epochs: 3
+learning_rate: 1.0e-4
+weight_decay: 0.01
+warmup_ratio: 0.08
+grad_clip: 1.0
+label_smoothing: 0.03
+gradient_accumulation_steps: 1
+use_amp: false
+freeze_encoder_layers: 0
+seed: 42
+class_weighting: false
+group_class_weighting: true
+lr_scheduler: cosine
+layer_lr_decay: 0.90
+selection_metric: source_balanced_auc
+early_stopping_patience: 2
+device: cpu
+
+license: "Apache-2.0 base (google/electra-small-discriminator); commercial datasets: chengxuphd/liar2 (Apache-2.0) + OpenMed/PubHealth-Processed (MIT)"
+training_datasets:
+  - chengxuphd/liar2 (Apache-2.0, full clean train split, group-balanced loss)
+  - OpenMed/PubHealth-Processed (neemakot/Health-Fact-Checking, MIT, quote-repaired full clean train split, group-balanced loss)

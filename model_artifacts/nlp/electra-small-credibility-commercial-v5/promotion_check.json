@@ -1,0 +1,190 @@
+{
+  "candidate_model_id": "electra-small-credibility-commercial-v5",
+  "baseline_model_id": "electra-small-credibility-commercial-v4",
+  "matched": {
+    "eval_test.json": {
+      "samples": 2560,
+      "samples_sha256": "1193ece4754b492701acb3fb97034c6916670bc22ff7ed0d5ef129dd6a75e3fc",
+      "threshold": 0.5
+    },
+    "eval_liar2_test.json": {
+      "samples": 1614,
+      "samples_sha256": "d1e1814dbb0e7defad72b390332e3f57d9dd5253e82b9cf761e62b332c054d05",
+      "threshold": 0.5
+    },
+    "eval_pubhealth_test.json": {
+      "samples": 946,
+      "samples_sha256": "f6c638668a9599932d48f2a4d76f533b3ca24aa5f09aa48f6acbfce6bbedcb86",
+      "threshold": 0.5
+    },
+    "probe_report.json": {
+      "samples": 7,
+      "samples_sha256": "4c6d0f5369ec8137360082eddcb33f994feff60b5e63161ca774239e959d1217",
+      "threshold": 0.5
+    }
+  },
+  "incomparable": {},
+  "metrics": {
+    "eval_test.json": {
+      "macro_f1": {
+        "baseline": 0.677883,
+        "candidate": 0.735901,
+        "delta": 0.058018
+      },
+      "roc_auc": {
+        "baseline": 0.747721,
+        "candidate": 0.820425,
+        "delta": 0.072704
+      },
+      "ece": {
+        "baseline": 0.067959,
+        "candidate": 0.026517,
+        "delta": -0.041442
+      },
+      "coverage": {
+        "baseline": 0.651172,
+        "candidate": 0.566797,
+        "delta": -0.084375
+      },
+      "length_gated_coverage": {
+        "baseline": 0.288672,
+        "candidate": 0.217188,
+        "delta": -0.071484
+      },
+      "length_gated_accuracy": {
+        "baseline": 0.719892,
+        "candidate": 0.841727,
+        "delta": 0.121835
+      },
+      "selective_accuracy": {
+        "baseline": 0.758848,
+        "candidate": 0.862853,
+        "delta": 0.104005
+      }
+    },
+    "eval_liar2_test.json": {
+      "macro_f1": {
+        "baseline": 0.613007,
+        "candidate": 0.678019,
+        "delta": 0.065012
+      },
+      "roc_auc": {
+        "baseline": 0.69532,
+        "candidate": 0.780053,
+        "delta": 0.084733
+      },
+      "ece": {
+        "baseline": 0.090559,
+        "candidate": 0.036382,
+        "delta": -0.054177
+      },
+      "coverage": {
+        "baseline": 0.606568,
+        "candidate": 0.454771,
+        "delta": -0.151797
+      },
+      "length_gated_coverage": {
+        "baseline": 0.329616,
+        "candidate": 0.225527,
+        "delta": -0.104089
+      },
+      "length_gated_accuracy": {
+        "baseline": 0.723684,
+        "candidate": 0.876374,
+        "delta": 0.15269
+      },
+      "selective_accuracy": {
+        "baseline": 0.727273,
+        "candidate": 0.876022,
+        "delta": 0.148749
+      }
+    },
+    "eval_pubhealth_test.json": {
+      "macro_f1": {
+        "baseline": 0.737659,
+        "candidate": 0.784055,
+        "delta": 0.046396
+      },
+      "roc_auc": {
+        "baseline": 0.82675,
+        "candidate": 0.873996,
+        "delta": 0.047246
+      },
+      "ece": {
+        "baseline": 0.054774,
+        "candidate": 0.077953,
+        "delta": 0.023179
+      },
+      "coverage": {
+        "baseline": 0.727273,
+        "candidate": 0.757928,
+        "delta": 0.030655
+      },
+      "length_gated_coverage": {
+        "baseline": 0.218816,
+        "candidate": 0.20296,
+        "delta": -0.015856
+      },
+      "length_gated_accuracy": {
+        "baseline": 0.710145,
+        "candidate": 0.776042,
+        "delta": 0.065897
+      },
+      "selective_accuracy": {
+        "baseline": 0.803779,
+        "candidate": 0.849372,
+        "delta": 0.045593
+      }
+    },
+    "probe_report.json": {
+      "decisive_correct_count": {
+        "baseline": 5,
+        "candidate": 3,
+        "delta": -2
+      },
+      "decisive_wrong_count": {
+        "baseline": 2,
+        "candidate": 1,
+        "delta": -1
+      },
+      "uncertain_count": {
+        "baseline": 0,
+        "candidate": 3,
+        "delta": 3
+      },
+      "total_cases": {
+        "baseline": 7,
+        "candidate": 7,
+        "delta": 0
+      }
+    }
+  },
+  "gates": [
+    {
+      "name": "comparable_inputs",
+      "passed": true,
+      "detail": "Matched evaluated inputs, labels, sample counts and confidence thresholds."
+    },
+    {
+      "name": "eval_test_macro_f1_improvement",
+      "passed": true,
+      "detail": "Delta +0.0580 (min +0.01)"
+    },
+    {
+      "name": "no_split_regression",
+      "passed": true,
+      "detail": "All matched splits within -0.005."
+    },
+    {
+      "name": "candidate_ece_calibrated",
+      "passed": true,
+      "detail": "Candidate ECE 0.0265 (max 0.10)"
+    },
+    {
+      "name": "probe_non_regression",
+      "passed": false,
+      "detail": "Decisive correct delta -2, decisive wrong delta -1."
+    }
+  ],
+  "recommend_promotion": false
+}

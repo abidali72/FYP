@@ -122,8 +122,112 @@ describe("Application shell, navigation, and routing", () => {
     }
     fireEvent.keyDown(document, { key: "Escape" });
     expect(tools).toHaveAttribute("aria-expanded", "false");
+    expect(tools).toHaveFocus();
+    fireEvent.click(tools);
+    fireEvent.pointerDown(screen.getByRole("main"));
+    expect(tools).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(screen.getByRole("link", { name: /Open workspace/i }));
     expect(await screen.findByText("Total analyses")).toBeInTheDocument();
+  });
+
+  it("keeps the landing artwork when changing themes from the compact navigation", () => {
+    const match = window.matchMedia;
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+      ...match(query),
+      matches: query === "(max-width: 1080px)",
+    }));
+    render(
+      <AppProviders>
+        <MemoryRouter initialEntries={["/"]}>
+          <AppRoutes />
+        </MemoryRouter>
+      </AppProviders>,
+    );
+    const header = within(screen.getByRole("banner"));
+    const menu = header.getByRole("button", { name: "Open menu" });
+    const artwork = document.querySelector(".sq-collage > img");
+    expect(artwork).toBeInTheDocument();
+    fireEvent.click(menu);
+    const navigation = header.getByRole("navigation");
+    expect(navigation).toHaveClass("is-open");
+    const theme = within(navigation).getByRole("group", {
+      name: "Color theme",
+    });
+    for (const mode of ["Dark", "Light"]) {
+      const toggle = within(theme).getByRole("button", {
+        name: mode + " theme",
+      });
+      fireEvent.click(toggle);
+      expect(toggle).toHaveAttribute("aria-pressed", "true");
+      expect(document.documentElement.classList.contains("dark")).toBe(
+        mode === "Dark",
+      );
+      expect(document.querySelector(".sq-collage > img")).toBe(artwork);
+      expect(menu).toHaveAttribute("aria-expanded", "true");
+    }
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(menu).toHaveFocus();
+    expect(navigation).not.toHaveClass("is-open");
+    fireEvent.click(menu);
+    fireEvent.click(header.getByRole("link", { name: "How it works" }));
+    expect(menu).toHaveAttribute("aria-expanded", "false");
+    expect(
+      header.getByRole("link", { name: "Open workspace" }),
+    ).toHaveAttribute("href", "/workspace");
+  });
+
+  it("opens a link from home for review without submitting it", async () => {
+    const analyze = vi.spyOn(analysisService, "analyzeUrl");
+    render(
+      <AppProviders>
+        <MemoryRouter initialEntries={["/"]}>
+          <AppRoutes />
+        </MemoryRouter>
+      </AppProviders>,
+    );
+    const field = screen.getByLabelText("Claim, article or URL");
+    fireEvent.change(field, { target: { value: "A claim to clear" } });
+    fireEvent.click(screen.getByRole("button", { name: "Clear draft" }));
+    expect(field).toHaveFocus();
+    expect(field).toHaveValue("");
+    fireEvent.change(field, { target: { value: " www.example.com/news " } });
+    expect(
+      screen.getByRole("button", { name: "Continue to URL analysis" }),
+    ).toBeEnabled();
+    fireEvent.keyDown(field, { key: "Enter", shiftKey: true });
+    expect(field).toBeInTheDocument();
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(await screen.findByLabelText("Article or webpage URL")).toHaveValue(
+      "https://www.example.com/news",
+    );
+    expect(analyze).not.toHaveBeenCalled();
+  });
+
+  it("changes the example verdict and opens the selected claim as a draft", async () => {
+    const verify = vi.spyOn(analysisService, "verifyFact");
+    render(
+      <AppProviders>
+        <MemoryRouter initialEntries={["/"]}>
+          <AppRoutes />
+        </MemoryRouter>
+      </AppProviders>,
+    );
+    const sample = within(
+      screen.getByRole("article", { name: "Sample report" }),
+    );
+    expect(sample.getByRole("button", { name: "Supported" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    fireEvent.click(sample.getByRole("button", { name: "Unverified" }));
+    expect(sample.getByRole("heading")).toHaveTextContent(/photo was taken/);
+    fireEvent.click(sample.getByRole("button", { name: "Refuted" }));
+    expect(sample.getByRole("heading")).toHaveTextContent(/Karachi/);
+    fireEvent.click(sample.getByRole("link", { name: "Try this claim" }));
+    expect(await screen.findByLabelText("Claim or article text")).toHaveValue(
+      "Karachi is the capital of Pakistan.",
+    );
+    expect(verify).not.toHaveBeenCalled();
   });
 
   it("starts a new page at the top and keeps the scroll position when changing analysis tabs", async () => {
@@ -180,7 +284,9 @@ describe("Application shell, navigation, and routing", () => {
 
     await waitFor(() => {
       expect(screen.getByText("Connected")).toBeInTheDocument();
-      expect(screen.getByText("7")).toBeInTheDocument();
+      expect(
+        screen.getByText("Total analyses").nextElementSibling,
+      ).toHaveTextContent("7");
       expect(screen.getByText("4")).toBeInTheDocument();
       expect(screen.getByText("2")).toBeInTheDocument();
       expect(screen.getByText("1")).toBeInTheDocument();
@@ -489,11 +595,109 @@ describe("Application shell, navigation, and routing", () => {
       screen.getByRole("img", { name: /Content type distribution/i }),
     ).toBeInTheDocument();
     expect(screen.getByText("3 total")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Risk levels" }));
     expect(
       screen.getByRole("list", { name: "Classification distribution" }),
     ).toBeInTheDocument();
-    expect(screen.getByText("Credibility 80.0%")).toBeInTheDocument();
-    expect(screen.getByText("Credibility Unavailable")).toBeInTheDocument();
+    expect(screen.getByText("Low risk · 20%")).toBeVisible();
+    expect(screen.getByText("No model score")).toBeVisible();
+    expect(screen.getAllByRole("meter", { name: "Model risk" })).toHaveLength(
+      2,
+    );
+    const filter = screen.getByLabelText("Filter recent reports");
+    fireEvent.change(filter, { target: { value: "high" } });
+    expect(
+      screen.queryByText("Verified municipal transit announcement"),
+    ).toBeNull();
+    expect(screen.getByText("High risk · 78%")).toBeVisible();
+    fireEvent.change(
+      screen.getByRole("searchbox", { name: "Search recent reports" }),
+      { target: { value: "TRANSIT" } },
+    );
+    expect(screen.getByText("No matching reports")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(
+      screen.getByText("Verified municipal transit announcement"),
+    ).toBeVisible();
+  });
+
+  it.each([
+    ["A claim about the new rail service", "Claim or article text", "text"],
+    ["https://example.org/news", "Article or webpage URL", "URL"],
+    [
+      "News from https://example.org/news today",
+      "Claim or article text",
+      "text",
+    ],
+  ])(
+    "opens the correct editor for %s without submitting it",
+    async (draft, label, mode) => {
+      const submitText = vi.spyOn(analysisService, "analyzeText");
+      const submitClaim = vi.spyOn(analysisService, "verifyFact");
+      const submitUrl = vi.spyOn(analysisService, "analyzeUrl");
+      render(
+        <AppProviders>
+          <MemoryRouter initialEntries={["/workspace"]}>
+            <AppRoutes />
+          </MemoryRouter>
+        </AppProviders>,
+      );
+      const input = await screen.findByLabelText("Claim, article or URL");
+      fireEvent.change(input, { target: { value: draft } });
+      fireEvent.click(
+        screen.getByRole("button", { name: `Continue to ${mode} analysis` }),
+      );
+      expect(await screen.findByLabelText(label)).toHaveValue(draft);
+      expect(submitText).not.toHaveBeenCalled();
+      expect(submitClaim).not.toHaveBeenCalled();
+      expect(submitUrl).not.toHaveBeenCalled();
+    },
+  );
+
+  it("pages through recent reports and starts searches at the first match", async () => {
+    vi.mocked(analysisService.listAnalyses).mockResolvedValue({
+      schema_version: SCHEMA_VERSION,
+      total: 9,
+      page: 1,
+      page_size: 100,
+      total_pages: 1,
+      has_next: false,
+      items: Array.from({ length: 9 }, (_, i) => ({
+        analysis_id: `analysis-${i}`,
+        title_or_snippet: `Article ${i}`,
+        input_type: "text" as const,
+        status: "completed" as const,
+        risk_tier: null,
+        overall_risk_score: null,
+        confidence: null,
+        created_at: "2026-11-28T09:00:00Z",
+        completed_at: null,
+        location_count: 0,
+      })),
+    });
+    render(
+      <AppProviders>
+        <MemoryRouter initialEntries={["/workspace"]}>
+          <AppRoutes />
+        </MemoryRouter>
+      </AppProviders>,
+    );
+    const next = await screen.findByRole("button", {
+      name: "Next recent reports",
+    });
+    fireEvent.click(next);
+    fireEvent.click(next);
+    expect(screen.getByText("Article 8")).toBeVisible();
+    expect(next).toBeDisabled();
+    fireEvent.change(
+      screen.getByRole("searchbox", { name: "Search recent reports" }),
+      { target: { value: "article 1" } },
+    );
+    expect(screen.getByRole("link", { name: /Article 1/ })).toHaveAttribute(
+      "href",
+      "/results/analysis-1",
+    );
+    expect(screen.queryByText("Article 8")).toBeNull();
   });
 
   it("reports per-modality model readiness truthfully using registered_roles", async () => {

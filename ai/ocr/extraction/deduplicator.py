@@ -1,5 +1,6 @@
 """Reading-order sorting and cross-frame fuzzy deduplication for OCR lines."""
 
+import re
 from collections.abc import Sequence
 from difflib import SequenceMatcher
 from statistics import median
@@ -7,9 +8,20 @@ from statistics import median
 from ai.ocr.extraction.cleaner import normalize_ocr_text
 from shared.contracts.ocr import OCRTextRegion
 
+_RTL_CHAR_RE = re.compile(r"[\u0590-\u05FF\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]")
+_ALPHA_CHAR_RE = re.compile(r"[^\W\d_]")
+
+
+def is_rtl_dominant_text(text: str) -> bool:
+    """Return True when the majority of alphabetic characters belong to an RTL script."""
+    alpha_chars = _ALPHA_CHAR_RE.findall(text)
+    if not alpha_chars:
+        return False
+    return len(_RTL_CHAR_RE.findall(text)) > (len(alpha_chars) / 2.0)
+
 
 def sort_regions_reading_order(regions: Sequence[OCRTextRegion]) -> list[OCRTextRegion]:
-    """Group bounding boxes into visual lines (top-to-bottom) and sort left-to-right."""
+    """Group bounding boxes into visual lines (top-to-bottom), LTR or RTL per line."""
     if len(regions) <= 1:
         return list(regions)
 
@@ -42,7 +54,11 @@ def sort_regions_reading_order(regions: Sequence[OCRTextRegion]) -> list[OCRText
 
     result: list[OCRTextRegion] = []
     for _, line_items in lines:
-        result.extend(sorted(line_items, key=lambda item: item.bbox.x_min))
+        line_text = " ".join(item.text for item in line_items)
+        if is_rtl_dominant_text(line_text):
+            result.extend(sorted(line_items, key=lambda item: -item.bbox.x_max))
+        else:
+            result.extend(sorted(line_items, key=lambda item: item.bbox.x_min))
     return result
 
 

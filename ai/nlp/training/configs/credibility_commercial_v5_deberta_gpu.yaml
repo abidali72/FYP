@@ -1,0 +1,57 @@
+# Clean commercial-licensed Colab GPU fine-tuning config (v5):
+# - microsoft/deberta-v3-base (MIT)
+# - chengxuphd/liar2 (Apache-2.0) + quote-repaired OpenMed/PubHealth-Processed (MIT)
+# - Excludes noisy Intel/misinformation-guard and asymmetric punctuation augmentation
+# - Equal (source, label) loss weighting eliminates domain-to-label shortcuts
+task: credibility
+model_id: deberta-v3-base-credibility-commercial-v5
+version: "5.0.0"
+base_model: microsoft/deberta-v3-base
+
+dataset:
+  loader: generic
+  label_scheme: FAKENEWSNET_BINARY
+  train_path: datasets/processed/credibility_commercial_v5/train.tsv
+  valid_path: datasets/processed/credibility_commercial_v5/valid.tsv
+  test_path: datasets/processed/credibility_commercial_v5/test.tsv
+  text_field: text
+  label_field: label
+  split_field: split
+  id_field: id
+  source_field: source
+  source_dataset: credibility_commercial_v5
+
+labels:
+  - reliable
+  - fake
+
+label_polarity:
+  reliable: reliable
+  fake: fake
+
+max_length: 256
+batch_size: 8
+gradient_accumulation_steps: 4
+eval_batch_size: 32
+epochs: 4
+learning_rate: 2.0e-5
+weight_decay: 0.01
+warmup_ratio: 0.08
+grad_clip: 1.0
+label_smoothing: 0.03
+use_amp: true
+freeze_encoder_layers: 0
+seed: 42
+class_weighting: false
+group_class_weighting: true
+balance_length_buckets: true
+lr_scheduler: cosine
+layer_lr_decay: 0.90
+selection_metric: source_balanced_auc
+early_stopping_patience: 2
+device: auto
+
+license: "MIT base (microsoft/deberta-v3-base); commercial datasets: chengxuphd/liar2 (Apache-2.0) + OpenMed/PubHealth-Processed (MIT)"
+training_datasets:
+  - chengxuphd/liar2 (Apache-2.0, full clean train split, group-balanced loss)
+  - OpenMed/PubHealth-Processed (neemakot/Health-Fact-Checking, MIT, quote-repaired full clean train split, group-balanced loss)

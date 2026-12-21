@@ -28,12 +28,14 @@ const CLUSTER_BADGE: Record<
 };
 
 export function EventClusterGraph({
+  suffix = "",
   claims,
   clusters,
   passages,
   claimText,
 }: {
   claims: ClaimVerificationItem[];
+  suffix?: string;
   clusters: EventClusterSummary[];
   passages: EvidencePassage[];
   claimText?: string;
@@ -327,7 +329,7 @@ export function EventClusterGraph({
               return (
                 <li key={passage.id}>
                   <a
-                    href={`#evidence-${passage.id}`}
+                    href={`#evidence-${passage.id}${suffix}`}
                     className={`flex items-center justify-between gap-2 rounded-md border bg-canvas px-2.5 py-2 text-[11px] hover:border-accent ${stanceBorder}`}
                   >
                     <div className="min-w-0">

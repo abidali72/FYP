@@ -9,6 +9,7 @@ transparently without penalizing fused scores.
 
 from __future__ import annotations
 
+import importlib.util
 import shutil
 import subprocess
 import tempfile
@@ -115,6 +116,13 @@ def transcribe_video_audio(
             status=ModuleStatus.MISSING_RESULTS,
             text=None,
             summary="Video file is unavailable for audio transcription.",
+        )
+
+    # Check optional dependency before spawning ffmpeg or creating temp files.
+    if importlib.util.find_spec("faster_whisper") is None:
+        return _unavailable(
+            "faster-whisper is not installed; "
+            "run `pip install 'multimodal-misinfo-backend[audio]'`."
         )
 
     with tempfile.TemporaryDirectory(prefix="sentilliq-audio-") as tmp:

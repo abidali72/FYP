@@ -94,12 +94,15 @@ def compute_ela(
     jpeg_buf.seek(0)
 
     with Image.open(jpeg_buf) as recomp_img:
-        recomp_rgb = np.asarray(recomp_img.convert("RGB"), dtype=np.float32)
+        recomp_rgb = np.asarray(recomp_img.convert("RGB"), dtype=np.uint8)
 
-    orig_f32 = rgb_array.astype(np.float32)
-    abs_diff = np.abs(orig_f32 - recomp_rgb)
-    mean_err = float(np.mean(abs_diff))
-    p95_err = float(np.percentile(abs_diff, 95))
+    # Exact integer residual difference avoids allocating/sorting 3xH*W float32 arrays.
+    abs_diff_u8 = np.abs(rgb_array.astype(np.int16) - recomp_rgb.astype(np.int16)).astype(np.uint8)
+    counts = np.bincount(abs_diff_u8.ravel(), minlength=256)
+    total_vals = int(abs_diff_u8.size)
+    mean_err = float(np.dot(counts, np.arange(256, dtype=np.float64)) / max(1, total_vals))
+    target_rank = 0.95 * total_vals
+    p95_err = float(np.searchsorted(np.cumsum(counts), target_rank, side="left"))
 
     anomaly_score = round(min(1.0, max(0.0, (p95_err - mean_err) / 45.0)), 4)
 
@@ -107,9 +110,14 @@ def compute_ela(
     if artifact_output_dir is not None:
         out_dir = Path(artifact_output_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
-        heatmap = np.clip(abs_diff * scale_multiplier, 0.0, 255.0).astype(np.uint8)
+        lut = np.clip(np.arange(256, dtype=np.float32) * scale_multiplier, 0.0, 255.0).astype(
+            np.uint8
+        )
+        heatmap = lut[abs_diff_u8]
         filename = f"{artifact_stem}_ela.png"
-        Image.fromarray(heatmap, mode="RGB").save(out_dir / filename, format="PNG")
+        Image.fromarray(heatmap, mode="RGB").save(
+            out_dir / filename, format="PNG", compress_level=1
+        )
         prefix = (artifact_url_prefix or str(out_dir)).rstrip("/")
         artifact_url = f"{prefix}/{filename}"
 

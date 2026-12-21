@@ -2266,6 +2266,158 @@ def test_orchestrator_translates_urdu_text_for_nlp_and_adds_warning(tmp_path: Pa
         dispose_engine()
 
 
+def test_orchestrator_translates_urdu_ocr_text_for_image_nlp_and_geo(tmp_path: Path) -> None:
+    """Urdu OCR text extracted from an image is translated to English before NLP and Geo."""
+    import io
+    from contextlib import contextmanager
+
+    from app.core.config import Settings
+    from app.db.models import Base
+    from app.db.session import dispose_engine, get_engine, session_scope
+    from app.services.analysis_orchestrator import AnalysisOrchestrator
+    from PIL import Image
+
+    from ai.fusion.inference.service import FusionService
+    from shared.contracts.common import ModelMetadata
+    from shared.contracts.enums import InputType, ModelRuntime, ModuleStatus, RiskTier
+    from shared.contracts.geolocation import GeolocationResult
+    from shared.contracts.nlp import CredibilityPrediction, NLPResult
+    from shared.contracts.ocr import OCRResult
+    from shared.contracts.verification import (
+        ClaimBusterSourceResult,
+        EvidenceVerificationResult,
+        FactCheckSourceResult,
+        NewsVerificationSourceResult,
+    )
+    from shared.contracts.vision import VisionResult
+
+    urdu_ocr = "لاہور میں آج شدید بارش کا امکان ہے اور تمام سرکاری اسکول کھلے رہیں گے"
+    translated_en = (
+        "Heavy rainfall is expected in Lahore today and all public schools will remain open."
+    )
+
+    class _StubTranslator:
+        def is_available(self) -> bool:
+            return True
+
+        def translate_texts(self, texts: list[str]) -> list[str]:
+            return [translated_en for _ in texts]
+
+    class _StubUrduOCR:
+        def extract(self, *args: object, **kwargs: object) -> OCRResult:
+            del args, kwargs
+            return OCRResult(
+                status=ModuleStatus.SUCCESS,
+                confidence=0.91,
+                cleaned_text=urdu_ocr,
+                raw_text=urdu_ocr,
+                alphabetic_token_count=14,
+                frames_sampled=1,
+            )
+
+    class _RecordingNLP:
+        def __init__(self) -> None:
+            self.seen_ocr: list[str | None] = []
+
+        def analyze(self, *, user_text: str | None, ocr_text: str | None = None) -> NLPResult:
+            del user_text
+            self.seen_ocr.append(ocr_text)
+            return NLPResult(
+                status=ModuleStatus.SUCCESS,
+                confidence=0.72,
+                alphabetic_token_count=14,
+                verdict="potentially_reliable",
+                predicted_label="reliable",
+                label_probabilities={"reliable": 0.86, "fake": 0.14},
+                credibility=CredibilityPrediction(
+                    risk_score=0.14, risk_tier=RiskTier.LOW, confidence=0.72
+                ),
+                model_meta=ModelMetadata(
+                    model_id="stub-nlp",
+                    model_version="1.0.0",
+                    runtime=ModelRuntime.PYTORCH,
+                    calibrated=True,
+                ),
+            )
+
+    class _RecordingGeo:
+        def __init__(self) -> None:
+            self.seen_ocr: list[str | None] = []
+
+        def analyze(self, **kwargs: object) -> GeolocationResult:
+            self.seen_ocr.append(kwargs.get("ocr_text"))  # type: ignore[arg-type]
+            return GeolocationResult(status=ModuleStatus.MISSING_RESULTS)
+
+    class _StubVision:
+        def analyze(self, *args: object, **kwargs: object) -> VisionResult:
+            del args, kwargs
+            return VisionResult(status=ModuleStatus.MISSING_RESULTS, sampled_frame_count=1)
+
+    class _StubSampler:
+        def sample(self, *args: object, **kwargs: object) -> object:
+            raise AssertionError("not used")
+
+    class _StubVerification:
+        def verify(self, **kwargs: object) -> EvidenceVerificationResult:
+            del kwargs
+            return EvidenceVerificationResult(
+                status="unavailable",
+                fact_check=FactCheckSourceResult(status="unavailable"),
+                claimbuster=ClaimBusterSourceResult(status="unavailable"),
+                news_coverage=NewsVerificationSourceResult(status="unavailable"),
+            )
+
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 64), (245, 245, 245)).save(buf, format="PNG")
+    dispose_engine()
+    db_path = tmp_path / "urdu_ocr_orch.db"
+    settings = Settings(
+        _env_file=None,
+        database_url=f"sqlite:///{db_path.as_posix()}",
+        media_storage_dir=str(tmp_path / "media"),
+        geocoder_allow_live=False,
+        verification_allow_live=False,
+    )
+    Base.metadata.create_all(get_engine(settings))
+
+    @contextmanager
+    def _provider():
+        with session_scope(settings) as s:
+            yield s
+
+    nlp_stub = _RecordingNLP()
+    geo_stub = _RecordingGeo()
+    orch = AnalysisOrchestrator(
+        settings=settings,
+        nlp_service=nlp_stub,
+        vision_service=_StubVision(),
+        ocr_service=_StubUrduOCR(),
+        geolocation_service=geo_stub,
+        fusion_service=FusionService(),
+        video_sampler=_StubSampler(),
+        verification_service=_StubVerification(),  # type: ignore[arg-type]
+        session_provider=_provider,
+        urdu_translator=_StubTranslator(),
+    )
+    try:
+        resp = orch._execute_image_sync(
+            file_bytes=buf.getvalue(),
+            original_filename="urdu_meme.png",
+            declared_mime="image/png",
+            input_type=InputType.MEME,
+            text=None,
+            source_context=None,
+            skip_cache=True,
+            tracked_id=[],
+        )
+        assert nlp_stub.seen_ocr == [translated_en]
+        assert geo_stub.seen_ocr == [translated_en]
+        assert resp.results.nlp is not None
+        assert "translated_urdu_input_for_nlp" in resp.results.nlp.warnings
+    finally:
+        dispose_engine()
+
+
 def test_question_answering_polar_and_wh_plus_low_bert_floor() -> None:
     """Verify WH direct answers, Yes/No question NLI hypothesis alignment, and low-BERT guard."""
     from dataclasses import dataclass

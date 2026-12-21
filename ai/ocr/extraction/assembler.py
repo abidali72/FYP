@@ -6,9 +6,11 @@ from dataclasses import dataclass
 from ai.ocr.config import OCRConfig
 from ai.ocr.engines.base import RawTextBox
 from ai.ocr.extraction.cleaner import (
+    contains_urdu_specific_chars,
     count_alphabetic_tokens,
     is_ui_chrome_region,
     normalize_ocr_text,
+    normalize_urdu_script_variants,
     strip_inline_ui_chrome,
 )
 from ai.ocr.extraction.deduplicator import (
@@ -69,10 +71,13 @@ def assemble_ocr_result(
 
     for frame in frame_detections:
         frame_regions: list[OCRTextRegion] = []
+        frame_is_urdu = any(contains_urdu_specific_chars(box.text) for box in frame.boxes)
         for box in frame.boxes:
             if box.confidence < config.raw_confidence_floor:
                 continue
             normalized = normalize_ocr_text(box.text)
+            if frame_is_urdu:
+                normalized = normalize_urdu_script_variants(normalized)
             if not normalized:
                 continue
             if len(normalized) > 2000:

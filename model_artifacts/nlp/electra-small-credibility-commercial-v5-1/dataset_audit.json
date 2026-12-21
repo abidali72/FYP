@@ -1,0 +1,105 @@
+{
+  "schema_version": "2.0",
+  "commercial_license_verified": true,
+  "licenses": [
+    "chengxuphd/liar2: Apache-2.0",
+    "OpenMed/PubHealth-Processed (neemakot/Health-Fact-Checking): MIT"
+  ],
+  "excluded_sources": [
+    "Intel/misinformation-guard (excluded due to observed synthetic label noise)"
+  ],
+  "asymmetric_style_augmentation": false,
+  "csv_quote_artifact_repair": true,
+  "balance_valid_per_source": true,
+  "seed": 42,
+  "split_sizes": {
+    "train": 21403,
+    "valid": 1606,
+    "valid_full": 2571,
+    "test": 2576
+  },
+  "train_by_source_label": {
+    "liar2_apache2:fake": 10095,
+    "liar2_apache2:reliable": 4441,
+    "pubhealth_mit:fake": 2236,
+    "pubhealth_mit:reliable": 4631
+  },
+  "valid_by_source_label": {
+    "liar2_apache2:fake": 452,
+    "liar2_apache2:reliable": 452,
+    "pubhealth_mit:fake": 351,
+    "pubhealth_mit:reliable": 351
+  },
+  "test_by_source_label": {
+    "liar2_apache2:fake": 1171,
+    "liar2_apache2:reliable": 449,
+    "pubhealth_mit:fake": 372,
+    "pubhealth_mit:reliable": 584
+  },
+  "leakage_and_cleaning": {
+    "train_removed_overlap_with_valid_test_or_benchmarks": 420,
+    "train_duplicates_removed": 924,
+    "train_conflicts_removed": 6,
+    "valid_removed_overlap_with_test": 30,
+    "valid_duplicates_removed": 20,
+    "valid_conflicts_removed": 0,
+    "test_duplicates_removed": 16,
+    "test_conflicts_removed": 0
+  },
+  "artifacts": {
+    "train": {
+      "reliable": {
+        "count": 9072,
+        "allcaps": 5,
+        "has_excl": 17,
+        "has_double_excl": 1,
+        "has_double_quote_artifact": 0,
+        "leading_quote": 0
+      },
+      "fake": {
+        "count": 12331,
+        "allcaps": 17,
+        "has_excl": 229,
+        "has_double_excl": 35,
+        "has_double_quote_artifact": 0,
+        "leading_quote": 0
+      }
+    },
+    "valid": {
+      "reliable": {
+        "count": 803,
+        "allcaps": 0,
+        "has_excl": 3,
+        "has_double_excl": 0,
+        "has_double_quote_artifact": 0,
+        "leading_quote": 0
+      },
+      "fake": {
+        "count": 803,
+        "allcaps": 0,
+        "has_excl": 8,
+        "has_double_excl": 1,
+        "has_double_quote_artifact": 0,
+        "leading_quote": 0
+      }
+    },
+    "test": {
+      "reliable": {
+        "count": 1033,
+        "allcaps": 1,
+        "has_excl": 5,
+        "has_double_excl": 0,
+        "has_double_quote_artifact": 0,
+        "leading_quote": 0
+      },
+      "fake": {
+        "count": 1543,
+        "allcaps": 0,
+        "has_excl": 31,
+        "has_double_excl": 3,
+        "has_double_quote_artifact": 0,
+        "leading_quote": 0
+      }
+    }
+  }
+}

@@ -44,9 +44,6 @@ export function ClaimVerificationReport({
             </a>
           </div>
         </div>
-        <p className={result.claim.length > 180 ? "aw-long-claim" : ""}>
-          &ldquo;{result.claim}&rdquo;
-        </p>
       </div>
 
       <VerificationEvidenceSection
@@ -56,12 +53,17 @@ export function ClaimVerificationReport({
       />
 
       {validGeoLocations.length > 0 && (
-        <BaseMapViewport
-          locations={validGeoLocations}
-          selectedIndex={selectedLocationIdx}
-          onSelectLocation={setSelectedLocationIdx}
-          onResetSelection={() => setSelectedLocationIdx(null)}
-        />
+        <details className="report-fold">
+          <summary>
+            Map of places mentioned ({validGeoLocations.length})
+          </summary>
+          <BaseMapViewport
+            locations={validGeoLocations}
+            selectedIndex={selectedLocationIdx}
+            onSelectLocation={setSelectedLocationIdx}
+            onResetSelection={() => setSelectedLocationIdx(null)}
+          />
+        </details>
       )}
     </section>
   );

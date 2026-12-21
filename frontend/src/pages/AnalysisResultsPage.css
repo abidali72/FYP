@@ -19,6 +19,21 @@
 .rp-page .aw-lede {
   max-width: 29em;
 }
+.rp-page .rp-compact > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 12px;
+}
+.rp-page .rp-compact h1 {
+  font-size: clamp(36px, 4.5vw, 54px);
+  margin-block: 10px 0;
+}
+.rp-page .rp-compact .rp-actions {
+  margin-top: 0;
+}
 .rp-actions,
 .rp-actions a,
 .rp-tools,
@@ -444,174 +459,6 @@
 }
 .rp-report #report-notes li {
   line-height: 1.55;
-}
-/* Keep report text independent of the compact inline analysis preview. */
-#report-evidence .verification-panel {
-  padding: var(--rp-space);
-  overflow-wrap: anywhere;
-}
-#report-evidence .verification-head {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: start;
-  gap: 14px 24px;
-}
-#report-evidence .verification-head h2 {
-  font-size: clamp(21px, 2vw, 26px);
-  line-height: 1.25;
-  letter-spacing: -0.03em;
-  text-wrap: balance;
-}
-#report-evidence .verification-head h2 svg {
-  width: 21px;
-  height: 21px;
-  color: var(--aw-blue);
-}
-#report-evidence .verification-head p {
-  color: var(--rp-copy);
-  margin-top: 8px;
-  font-size: 15px;
-  line-height: 1.55;
-}
-#report-evidence .verification-tools {
-  display: contents;
-}
-#report-evidence :is(.verification-status, .verification-actions) {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-#report-evidence .verification-status {
-  grid-column: 1/-1;
-}
-#report-evidence .verification-actions {
-  grid-area: 1/2;
-}
-#report-evidence .verification-actions button {
-  min-height: 38px;
-  border-radius: 10px;
-  font-size: 14px;
-}
-#report-evidence .verification-body {
-  font-size: 16px;
-  line-height: 1.6;
-  margin-top: 22px;
-}
-#report-evidence .verification-body > * + * {
-  margin-top: 26px;
-}
-#report-evidence .verification-body p {
-  font-size: 15px;
-  line-height: 1.65;
-}
-.rp-report
-  :is(#report-evidence, #report-modules, #report-notes)
-  :is(.text-\[11px\], .text-\[10px\]),
-#report-evidence .verification-panel span.rounded-full {
-  font-size: 13px;
-  line-height: 1.5;
-}
-#report-evidence .verification-body .font-mono {
-  font-family: inherit;
-}
-.rp-report
-  :is(#report-evidence, #report-modules, #report-notes)
-  .text-ink-muted {
-  color: var(--rp-copy);
-}
-#report-evidence .verification-panel :is(a, .shrink-0, span.rounded-full) {
-  max-width: 100%;
-}
-#report-evidence .verification-panel a[target="_blank"] {
-  color: var(--aw-blue);
-  font-size: 16px;
-  line-height: 1.45;
-  font-weight: 600;
-}
-#report-evidence .verification-body :is(.verification-summary, details),
-#report-evidence .verification-body > div > ul > li {
-  padding: clamp(14px, 1.6vw, 21px);
-  border-radius: 14px;
-}
-#report-evidence
-  .verification-body
-  :is(
-    .verification-claim,
-    .verification-summary > div:first-child p,
-    details p.font-semibold
-  ) {
-  font-size: 16px;
-  font-weight: 600;
-  line-height: 1.5;
-}
-#report-evidence .verification-summary > p {
-  font-size: 16px;
-  color: rgb(var(--text-primary));
-  margin-block: 10px 14px;
-}
-#report-evidence .verification-heading {
-  flex-wrap: wrap;
-  gap: 3px 16px;
-}
-#report-evidence .verification-heading h4 {
-  font-size: 18px;
-  line-height: 1.4;
-  letter-spacing: -0.018em;
-}
-#report-evidence .verification-heading + ul {
-  margin-top: 14px;
-}
-#report-evidence .verification-body > div > ul > li + li {
-  margin-top: 12px;
-}
-#report-evidence :is(.verification-claim, .verification-event) {
-  flex-basis: min(100%, 330px);
-}
-#report-evidence .verification-source {
-  display: contents;
-}
-#report-evidence .verification-source > :last-child {
-  order: 1;
-  flex-basis: 100%;
-  margin-top: 3px;
-}
-#report-evidence .verification-body details li .flex-1 {
-  flex-basis: min(100%, 280px);
-}
-#report-evidence .verification-body details .line-clamp-2 {
-  display: block;
-  overflow: visible;
-}
-#report-evidence .verification-body summary {
-  font-size: 16px;
-}
-@media (max-width: 850px) {
-  #report-evidence .verification-counts {
-    flex-basis: 100%;
-  }
-  #report-evidence .verification-head {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  #report-evidence .verification-actions {
-    grid-area: auto;
-  }
-  #report-evidence .verification-actions button {
-    padding-inline: 9px;
-    min-height: 42px;
-  }
-  #report-evidence .verification-body > * + * {
-    margin-top: 21px;
-  }
-  #report-evidence .verification-summary > p {
-    font-size: 15px;
-  }
-  #report-evidence .verification-body details {
-    padding: 12px;
-  }
-  #report-evidence .verification-body details > div > div {
-    padding: 12px;
-  }
 }
 @media (max-width: 980px) {
   .rp-page .aw-lede {

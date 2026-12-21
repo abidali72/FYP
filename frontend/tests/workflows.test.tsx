@@ -307,7 +307,9 @@ describe("End-to-end frontend workflows via Axios adapter", () => {
     // 3rd attempt -> partial AnalysisResponse rendered with Partial badge
     fireEvent.click(screen.getByRole("button", { name: /Analyze text/i }));
     await waitFor(() => {
-      expect(screen.getByText("Partial")).toBeInTheDocument();
+      expect(
+        screen.getByText("Some analysis checks were unavailable."),
+      ).toBeVisible();
       expect(
         screen.getByRole("link", { name: /Open full results report/i }),
       ).toBeInTheDocument();
@@ -425,7 +427,9 @@ describe("End-to-end frontend workflows via Axios adapter", () => {
     // Retry succeeds with partial response
     fireEvent.click(screen.getByRole("button", { name: /Retry/i }));
     await waitFor(() => {
-      expect(screen.getByText("Partial")).toBeInTheDocument();
+      expect(
+        screen.getByText("Some analysis checks were unavailable."),
+      ).toBeVisible();
       expect(
         screen.getByRole("link", { name: /Open full results report/i }),
       ).toBeInTheDocument();

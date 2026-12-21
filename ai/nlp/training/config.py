@@ -28,6 +28,7 @@ class DatasetConfig(ContractBaseModel):
     label_field: str = "label"
     split_field: str | None = None
     id_field: str | None = "id"
+    source_field: str | None = None
     source_dataset: str | None = None
     hash_split_seed: int = 42
 
@@ -60,6 +61,11 @@ class TrainingConfig(ContractBaseModel):
     freeze_encoder_layers: int = Field(default=0, ge=0, le=24)
     seed: int = 42
     class_weighting: bool = True
+    group_class_weighting: bool = False
+    balance_length_buckets: bool = False
+    lr_scheduler: Literal["linear", "cosine"] = "linear"
+    layer_lr_decay: float = Field(default=1.0, gt=0.0, le=1.0)
+    selection_metric: Literal["macro_f1", "roc_auc", "source_balanced_auc"] = "macro_f1"
     early_stopping_patience: int = Field(default=2, ge=1, le=20)
     device: Literal["cpu", "cuda", "auto"] = "auto"
 

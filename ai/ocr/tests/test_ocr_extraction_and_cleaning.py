@@ -13,7 +13,10 @@ from ai.ocr.extraction.cleaner import (
     is_ui_chrome_region,
     strip_inline_ui_chrome,
 )
-from ai.ocr.extraction.deduplicator import deduplicate_across_frames, sort_regions_reading_order
+from ai.ocr.extraction.deduplicator import (
+    deduplicate_across_frames,
+    sort_regions_reading_order,
+)
 from shared.contracts.common import ModelMetadata
 from shared.contracts.enums import InputType, ModelRuntime, ModuleStatus
 from shared.contracts.ocr import BoundingBox, OCRResult, OCRTextRegion
@@ -89,7 +92,11 @@ def test_reading_order_and_cross_frame_fuzzy_deduplication() -> None:
         bbox=BoundingBox(x_min=10.0, y_min=80.0, x_max=180.0, y_max=105.0),
     )
     ordered = sort_regions_reading_order([r3, r2, r1])
-    assert [region.text for region in ordered] == ["Curfew in", "Geneva", "Starts tonight"]
+    assert [region.text for region in ordered] == [
+        "Curfew in",
+        "Geneva",
+        "Starts tonight",
+    ]
 
     lines, dedup_count = deduplicate_across_frames(
         [
@@ -236,3 +243,82 @@ def test_fuzzy_social_chrome_filters_garbled_footers_without_dropping_claims() -
         )
         is False
     )
+
+
+def test_count_alphabetic_tokens_supports_urdu_and_mixed_scripts() -> None:
+    """Unicode alphabetic word counter matches NLP semantics for Urdu and mixed text."""
+    assert count_alphabetic_tokens("لاہور میں آج شدید بارش ہے") == 6
+    assert count_alphabetic_tokens("Breaking: لاہور میں بارش 2026") == 4
+    assert count_alphabetic_tokens("12345 !@#") == 0
+
+
+def test_rtl_reading_order_and_urdu_variant_normalization() -> None:
+    """RTL lines sort right-to-left and Urdu frames fold Arabic yeh/kaf cleanly."""
+    from ai.ocr.extraction.deduplicator import group_regions_into_lines
+
+    r_right = OCRTextRegion(
+        text="شہریوں",
+        confidence=0.80,
+        bbox=BoundingBox(x_min=710.0, y_min=200.0, x_max=900.0, y_max=280.0),
+    )
+    r_mid = OCRTextRegion(
+        text="کو",
+        confidence=0.70,
+        bbox=BoundingBox(x_min=630.0, y_min=200.0, x_max=705.0, y_max=280.0),
+    )
+    r_left = OCRTextRegion(
+        text="احتیاط",
+        confidence=0.75,
+        bbox=BoundingBox(x_min=480.0, y_min=200.0, x_max=625.0, y_max=280.0),
+    )
+    assert group_regions_into_lines([r_left, r_right, r_mid]) == ["شہریوں کو احتیاط"]
+
+    meta = ModelMetadata(
+        model_id="easyocr-ur-en",
+        model_version="1.7.2",
+        runtime=ModelRuntime.EASYOCR,
+        is_baseline=True,
+        latency_ms=42,
+    )
+    urdu_frame = FrameOCRDetections(
+        frame_index=0,
+        timestamp_seconds=0.0,
+        width=960,
+        height=300,
+        scale_x=1.0,
+        scale_y=1.0,
+        boxes=[
+            RawTextBox("يقین", 0.85, 200.0, 40.0, 320.0, 90.0),
+            RawTextBox("ميں", 0.90, 400.0, 40.0, 520.0, 90.0),
+            RawTextBox("کراچی", 0.95, 550.0, 40.0, 700.0, 90.0),
+        ],
+    )
+    urdu_res = assemble_ocr_result(
+        [urdu_frame],
+        input_type=InputType.IMAGE,
+        config=OCRConfig(),
+        model_meta=meta,
+        frames_sampled=1,
+        processing_ms=10,
+    )
+    assert urdu_res.cleaned_text == "کراچی میں یقین"
+
+    # Pure Arabic without Urdu-specific markers remains untouched.
+    arabic_frame = FrameOCRDetections(
+        frame_index=0,
+        timestamp_seconds=0.0,
+        width=600,
+        height=200,
+        scale_x=1.0,
+        scale_y=1.0,
+        boxes=[RawTextBox("في مكتبة", 0.90, 100.0, 40.0, 300.0, 90.0)],
+    )
+    arabic_res = assemble_ocr_result(
+        [arabic_frame],
+        input_type=InputType.IMAGE,
+        config=OCRConfig(),
+        model_meta=meta,
+        frames_sampled=1,
+        processing_ms=10,
+    )
+    assert arabic_res.cleaned_text == "في مكتبة"

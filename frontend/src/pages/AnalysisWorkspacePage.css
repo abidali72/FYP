@@ -1,0 +1,700 @@
+.aw-main:has(> .analyze-page) {
+  width: min(91%, 1160px);
+  padding-top: clamp(24px, 3vw, 46px);
+}
+.analyze-page {
+  --line: 1px solid rgb(var(--border-subtle));
+  --copy: rgb(var(--text-secondary));
+  --muted: rgb(var(--text-muted));
+  --paper: rgb(var(--bg-surface));
+  --gap: clamp(16px, 1.8vw, 24px);
+  --pad: clamp(22px, 2.35vw, 32px);
+}
+.analyze-page svg {
+  flex-shrink: 0;
+}
+.analysis-heading,
+.analysis-heading a,
+.analysis-tabs button,
+.analysis-toolbar,
+.analysis-toolbar > div,
+.analysis-toolbar button,
+.analysis-editor-info,
+.analysis-examples,
+.analysis-examples span,
+.analysis-actions,
+.options-toggle,
+.analysis-jump,
+.analysis-url,
+.analysis-domain,
+.analysis-link-hint button,
+.analysis-privacy summary,
+.analysis-privacy summary span,
+.media-drop button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.analysis-heading {
+  justify-content: space-between;
+  margin-bottom: var(--gap);
+  align-items: end;
+}
+.analysis-heading h1 {
+  font:
+    450 clamp(46px, 5vw, 66px)/1 "SQ News",
+    Georgia,
+    serif;
+  margin: 14px 0 0 -0.025em;
+  letter-spacing: -0.05em;
+}
+.analysis-heading em {
+  color: var(--aw-blue);
+}
+.analysis-heading a {
+  font-size: 14px;
+  font-weight: 600;
+  margin-bottom: 5px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: var(--line);
+  background: var(--paper);
+}
+.analysis-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-radius: 18px;
+  padding: 6px;
+  gap: 6px;
+  border: var(--line);
+  background: var(--paper);
+  margin-bottom: var(--gap);
+}
+.analysis-tabs button {
+  min-height: 48px;
+  color: var(--copy);
+  font-size: 16px;
+  font-weight: 600;
+  justify-content: center;
+  border-radius: 12px;
+  gap: 10px;
+  transition:
+    background-color 0.16s,
+    color 0.16s;
+}
+.analysis-tabs button:hover,
+.analysis-heading a:hover,
+.analysis-toolbar button:hover,
+.analysis-examples button:hover,
+.media-drop button:hover,
+.options-toggle:hover {
+  background: var(--aw-tint);
+  color: var(--aw-blue);
+}
+.analysis-tabs button[aria-selected="true"] {
+  color: #fff;
+  background: #224af4;
+  box-shadow: 0 3px 8px #1739ca26;
+}
+.analysis-composer {
+  display: grid;
+  grid-template-columns: minmax(0, 2.15fr) minmax(286px, 1fr);
+  gap: 12px var(--gap);
+  align-items: start;
+}
+.analysis-form,
+.analysis-guide {
+  border: var(--line);
+  background: var(--paper);
+  border-radius: 21px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  box-shadow: 0 8px 24px #17214706;
+}
+.analysis-form {
+  padding: var(--pad);
+  display: flex;
+  flex-direction: column;
+  min-height: 400px;
+  gap: 17px;
+}
+.analysis-form > * {
+  min-width: 0;
+}
+.analysis-toolbar,
+.analysis-editor-info {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.analysis-toolbar label {
+  font:
+    500 clamp(23px, 2vw, 28px)/1.2 "SQ News",
+    Georgia,
+    serif;
+  letter-spacing: -0.025em;
+}
+.analysis-toolbar button,
+.analysis-examples button,
+.media-drop button {
+  color: var(--copy);
+  font-size: 13px;
+  border: var(--line);
+  border-radius: 10px;
+  min-height: 35px;
+  min-width: 35px;
+  font-weight: 600;
+  justify-content: center;
+}
+.analysis-toolbar button:not([aria-controls]) {
+  padding-inline: 12px;
+}
+.analysis-form button:disabled {
+  cursor: not-allowed;
+  opacity: 0.58;
+}
+.analysis-editor,
+.analysis-url {
+  border: 1px solid rgb(var(--border-subtle));
+  background: rgb(var(--bg-canvas) / 0.65);
+  border-radius: 15px;
+  transition:
+    border-color 0.16s,
+    box-shadow 0.16s;
+}
+.analysis-editor:focus-within,
+.analysis-url:focus-within {
+  border-color: var(--aw-blue);
+  box-shadow: 0 0 0 3px var(--aw-tint);
+  background: var(--paper);
+}
+.analysis-editor textarea,
+.analysis-url input {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  font-size: 17px;
+  background: transparent;
+  line-height: 1.6;
+  caret-color: var(--aw-blue);
+}
+.analysis-editor textarea {
+  height: clamp(152px, 22vh, 258px);
+  min-height: 125px;
+  resize: vertical;
+  padding: 16px 18px;
+}
+.analysis-editor[data-expanded="true"] textarea {
+  min-height: 52vh;
+}
+.analysis-editor textarea::placeholder,
+.analysis-url input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+.analysis-editor textarea:focus-visible,
+.analysis-url input:focus-visible {
+  outline: none;
+}
+.analysis-editor-info {
+  padding: 11px 16px;
+  border-top: var(--line);
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.analysis-editor-info > span:last-child {
+  margin-left: auto;
+}
+.analysis-shortcut kbd {
+  display: inline-block;
+  padding: 1px 5px;
+  background: var(--paper);
+  border: var(--line);
+  border-radius: 5px;
+  font: inherit;
+}
+.analysis-detected,
+.analysis-caution,
+.analysis-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--aw-blue);
+  font-size: 13px;
+  font-weight: 600;
+}
+.analysis-detected::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  background: currentColor;
+  border-radius: 50%;
+}
+.analysis-caution {
+  color: #a14808;
+}
+.dark .analysis-caution {
+  color: #fbbf24;
+}
+.analysis-examples {
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.analysis-examples span {
+  color: var(--copy);
+  margin-right: 4px;
+}
+.analysis-examples svg {
+  color: var(--aw-blue);
+}
+.analysis-examples button {
+  padding: 6px 13px;
+  min-height: 32px;
+  border-radius: 22px;
+}
+.analysis-actions {
+  border-top: var(--line);
+  padding-top: 18px;
+  gap: 12px;
+  margin-top: auto;
+}
+.analysis-actions > button {
+  border-radius: 12px;
+  min-height: 46px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.options-toggle {
+  margin-right: auto;
+  color: var(--copy);
+  padding-inline: 8px;
+}
+.options-toggle[aria-expanded="true"] {
+  color: var(--aw-blue);
+}
+.options-toggle[aria-expanded="true"] svg:last-child,
+.analysis-privacy[open] summary svg:last-child {
+  transform: rotate(180deg);
+}
+.analysis-actions button[type="submit"] {
+  padding-inline: 22px;
+  background: #224af4;
+  color: white;
+  gap: 14px;
+  box-shadow: 0 3px 9px #1739ca20;
+}
+.analysis-actions button[type="submit"]:hover:enabled {
+  background: #183ac9;
+}
+.analysis-settings {
+  background: rgb(var(--bg-canvas));
+  border: var(--line);
+  border-radius: 13px;
+  padding: 16px;
+}
+.analysis-settings label,
+.analysis-fields label {
+  font-size: 13px;
+  color: var(--copy);
+  line-height: 1.45;
+}
+.analysis-settings input[type="text"],
+.analysis-fields :is(input, select) {
+  background: var(--paper);
+  height: 42px;
+  border-radius: 10px;
+}
+.analysis-settings input[type="checkbox"] {
+  flex-shrink: 0;
+}
+.analysis-url {
+  padding: 14px 16px;
+  gap: 12px;
+}
+.analysis-url svg,
+.analysis-domain svg {
+  color: var(--aw-blue);
+}
+.analysis-hint,
+.analysis-domain {
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--copy);
+}
+.analysis-domain,
+.analysis-link-hint {
+  border-radius: 12px;
+  background: var(--aw-tint);
+  padding: 13px 16px;
+  flex-wrap: wrap;
+}
+.analysis-link-hint {
+  color: var(--copy);
+  font-size: 14px;
+}
+.analysis-link-hint button {
+  color: var(--aw-blue);
+  font-weight: 600;
+}
+.analysis-domain strong {
+  margin-left: auto;
+  color: rgb(var(--text-primary));
+}
+.analysis-fields {
+  display: grid;
+  gap: 14px;
+  align-items: end;
+}
+.image-fields {
+  grid-template-columns: minmax(160px, 1fr) minmax(0, 2fr);
+}
+.media-drop {
+  background: rgb(var(--bg-canvas));
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  gap: 8px;
+  text-align: center;
+  padding: 24px 14px;
+  border: 1.5px dashed
+    color-mix(in srgb, var(--aw-blue) 38%, rgb(var(--border-subtle)));
+  border-radius: 16px;
+}
+.media-drop strong {
+  font-size: 16px;
+  font-weight: 600;
+}
+.media-symbol {
+  display: grid;
+  place-items: center;
+  width: 54px;
+  height: 54px;
+  color: var(--aw-blue);
+  background: var(--aw-tint);
+  border-radius: 16px;
+  margin-bottom: 5px;
+}
+.media-drop button {
+  background: var(--paper);
+  padding: 9px 18px;
+  color: var(--aw-blue);
+  margin-top: 6px;
+}
+.media-drop[data-selected="true"] {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  flex-direction: row;
+  justify-content: space-between;
+}
+.media-drop[data-selected="true"] button {
+  margin: 0;
+}
+.media-drop[data-dragging="true"] {
+  background: var(--aw-tint);
+  outline: 2px dashed var(--aw-blue);
+}
+.analysis-progress {
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--aw-tint);
+}
+.analysis-progress [role="progressbar"]:not([aria-valuenow]) > div {
+  animation: analysis-wait 1.45s ease-in-out infinite alternate;
+}
+@keyframes analysis-wait {
+  to {
+    transform: translateX(100%);
+  }
+}
+.analysis-guide {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  overflow: hidden;
+}
+.guide-art {
+  display: grid;
+  place-items: center;
+  padding: 14px;
+  background-color: var(--aw-tint);
+  background-image: radial-gradient(
+    color-mix(in srgb, var(--aw-blue) 20%, transparent) 1px,
+    transparent 1px
+  );
+  background-size: 13px 13px;
+  border-bottom: var(--line);
+}
+.guide-art img {
+  width: 78%;
+  max-width: 245px;
+  transform: rotate(-3deg);
+}
+.guide-content {
+  padding: 22px var(--pad) 24px;
+}
+.guide-content h2 {
+  font:
+    500 26px/1.15 "SQ News",
+    Georgia,
+    serif;
+  letter-spacing: -0.03em;
+}
+.guide-content ul {
+  margin-top: 18px;
+  display: grid;
+  gap: 18px;
+}
+.guide-content li {
+  display: flex;
+  gap: 12px;
+  font-size: 14px;
+  line-height: 1.45;
+}
+.guide-content svg {
+  color: var(--aw-blue);
+  margin-top: 1px;
+}
+.guide-content strong {
+  font-weight: 650;
+}
+.guide-content p {
+  color: var(--copy);
+  font-size: 13px;
+  margin-top: 3px;
+}
+.analysis-privacy {
+  grid-column: 1;
+  grid-row: 2;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.analysis-privacy summary {
+  list-style: none;
+  justify-content: center;
+  flex-wrap: wrap;
+  cursor: pointer;
+  min-height: 36px;
+}
+.analysis-privacy summary::-webkit-details-marker {
+  display: none;
+}
+.analysis-privacy summary span {
+  color: var(--copy);
+  font-weight: 550;
+  gap: 3px;
+}
+.analysis-privacy p {
+  text-align: center;
+  margin: 4px auto;
+  max-width: 76ch;
+}
+@media (max-width: 960px) {
+  .analyze-page {
+    --pad: 19px;
+  }
+  .analysis-composer {
+    grid-template-columns: minmax(0, 1fr) 264px;
+  }
+  .analysis-shortcut {
+    display: none;
+  }
+  .analysis-editor-info {
+    padding: 10px 12px;
+  }
+  .analysis-actions {
+    gap: 6px;
+  }
+  .analysis-actions button[type="submit"] {
+    padding-inline: 15px;
+  }
+  .analysis-actions > button {
+    font-size: 14px;
+  }
+  .analysis-examples {
+    gap: 6px;
+  }
+  .analysis-examples button {
+    padding-inline: 10px;
+  }
+}
+@media (max-width: 820px) {
+  .analysis-composer {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .analysis-guide {
+    grid-column: 1;
+    grid-row: 3;
+    display: flex;
+    align-items: stretch;
+  }
+  .guide-art {
+    width: 28%;
+    flex-shrink: 0;
+    border: 0;
+    border-right: var(--line);
+    padding: 0;
+  }
+  .guide-content {
+    padding: 20px;
+  }
+  .guide-content ul {
+    gap: 12px;
+    margin-top: 12px;
+  }
+  .analysis-form {
+    min-height: 0;
+  }
+}
+@media (max-width: 620px) {
+  .aw-main:has(> .analyze-page) {
+    padding-top: 22px;
+    width: 93%;
+  }
+  .analyze-page {
+    --pad: 16px;
+    --gap: 15px;
+  }
+  .analysis-heading h1 {
+    font-size: clamp(32px, 8.4vw, 46px);
+    margin-top: 10px;
+  }
+  .analysis-heading a {
+    padding: 7px 9px;
+    font-size: 13px;
+    gap: 5px;
+    margin-bottom: 2px;
+  }
+  .analysis-heading a svg:last-child {
+    display: none;
+  }
+  .analysis-tabs {
+    gap: 3px;
+    padding: 4px;
+    border-radius: 15px;
+  }
+  .analysis-tabs button {
+    font-size: 13px;
+    min-height: 56px;
+    flex-direction: column;
+    gap: 3px;
+    border-radius: 11px;
+  }
+  .analysis-tabs button svg {
+    width: 17px;
+  }
+  .analysis-form {
+    gap: 14px;
+    border-radius: 17px;
+  }
+  .analysis-toolbar {
+    gap: 6px;
+  }
+  .analysis-toolbar label {
+    font-size: 21px;
+  }
+  .analysis-toolbar > div {
+    gap: 5px;
+  }
+  .analysis-toolbar button:not([aria-controls]) {
+    padding-inline: 8px;
+  }
+  .analysis-editor textarea {
+    padding: 13px;
+    font-size: 16px;
+    min-height: 145px;
+  }
+  .analysis-editor-info {
+    font-size: 11px;
+    gap: 5px;
+  }
+  .analysis-examples span {
+    width: 100%;
+  }
+  .analysis-examples button {
+    padding-inline: 13px;
+    min-height: 36px;
+  }
+  .analysis-actions {
+    padding-top: 12px;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+  .analysis-actions > button {
+    min-height: 44px;
+    gap: 6px;
+    padding-inline: 9px;
+  }
+  .analysis-actions button[type="submit"] {
+    gap: 7px;
+    padding-inline: 12px;
+  }
+  .analysis-settings input[type="text"],
+  .analysis-fields :is(input, select),
+  .analysis-url input {
+    font-size: 16px;
+  }
+  .image-fields {
+    grid-template-columns: 1fr;
+  }
+  .analysis-privacy {
+    font-size: 12px;
+  }
+  .analysis-privacy summary {
+    gap: 4px 7px;
+  }
+  .guide-art {
+    display: none;
+  }
+  .analysis-guide {
+    border-radius: 17px;
+  }
+  .guide-content h2 {
+    font-size: 23px;
+  }
+  .guide-content ul {
+    gap: 14px;
+  }
+}
+@media (max-width: 410px) {
+  .options-toggle svg:last-child,
+  .analysis-heading a svg {
+    display: none;
+  }
+  .analysis-actions > button {
+    font-size: 13px;
+    padding-inline: 5px;
+  }
+  .analysis-toolbar label {
+    font-size: 19px;
+  }
+  .analysis-toolbar button:not([aria-controls]) svg {
+    display: none;
+  }
+  .analysis-examples button {
+    font-size: 12px;
+    padding-inline: 10px;
+  }
+}
+@media (max-width: 360px) {
+  .analyze-page {
+    --pad: 12px;
+  }
+  .analysis-actions button[type="submit"] svg:not(.animate-spin) {
+    display: none;
+  }
+  .analysis-actions button[type="submit"] {
+    padding-inline: 9px;
+  }
+  .analysis-privacy summary > svg {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .analysis-progress [role="progressbar"] > div {
+    animation: none !important;
+  }
+  .analysis-tabs button {
+    transition: none;
+  }
+}

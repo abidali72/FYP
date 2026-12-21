@@ -2,13 +2,12 @@ import {
   ArrowDown,
   ArrowRight,
   Clipboard,
-  ChevronDown,
-  SlidersHorizontal,
+  Maximize2,
+  Minimize2,
   Sparkles,
-  X,
 } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Button, ErrorAlert, LoadingState } from "../../components/ui";
+import { ErrorAlert } from "../../components/ui";
 import { useAnalysisSession } from "../../hooks";
 import { analyzeText, verifyFact } from "../../services";
 import type { AnalysisResponse, FactVerifyResponse } from "../../types";
@@ -31,6 +30,15 @@ import { AnalysisComposer } from "../analysis/AnalysisComposer";
 import { InlineAnalysisReport } from "../analysis/InlineAnalysisReport";
 import { ClaimVerificationReport } from "./ClaimVerificationReport";
 
+const examples = [
+  ["Claim", "Islamabad is the capital of Pakistan."],
+  ["Question", "When did Pakistan win its first Cricket World Cup?"],
+  [
+    "Article",
+    "A new study claims that replacing all city buses with electric vehicles would cut air pollution in half within one year. Researchers say the results depend on how the electricity is generated.",
+  ],
+] as const;
+
 type TextResult =
   | { kind: "analysis"; response: AnalysisResponse }
   | { kind: "claim"; response: FactVerifyResponse };
@@ -51,25 +59,26 @@ function resolveErrorAlertTitle(
   return fallbackTitle;
 }
 
-export function TextAnalysisFeature() {
+export function TextAnalysisFeature({
+  initialDraft = "",
+  onUseUrl,
+}: {
+  initialDraft?: string;
+  onUseUrl?: (url: string) => void;
+}) {
   const { recordAnalysis } = useAnalysisSession();
-  const [text, setText] = useState("");
+  const [text, setText] = useState(initialDraft);
   const [sourceContext, setSourceContext] = useState("");
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const contextRef = useRef<HTMLInputElement>(null);
   const reportRef = useRef<HTMLDivElement>(null);
   const [pasteHint, setPasteHint] = useState("");
-  const [showOptions, setShowOptions] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const [skipCache, setSkipCache] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [apiError, setApiError] = useState<NormalizedApiError | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<TextResult | null>(null);
   const abortRef = useRef<AbortController | null>(null);
-
-  useEffect(() => {
-    if (showOptions) contextRef.current?.focus();
-  }, [showOptions]);
 
   useEffect(() => {
     const report = reportRef.current;
@@ -95,6 +104,15 @@ export function TextAnalysisFeature() {
   );
   const maxLength =
     shortClaim && trimmedLength > 0 ? MAX_CLAIM_CHARS : MAX_TEXT_CHARS;
+  const linkOnly = /^(https?:\/\/|www\.)\S+$/i.test(trimmedText);
+  const check =
+    !trimmedLength || linkOnly
+      ? "text"
+      : isQuestion
+        ? "question"
+        : shortClaim
+          ? "claim"
+          : "article";
   const isOverLimit = trimmedLength > maxLength;
   const isBelowMinimum =
     text.length > 0 &&
@@ -132,6 +150,7 @@ export function TextAnalysisFeature() {
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
+    if (submitting) return;
     const validation = validateTextSubmission(text, sourceContext);
     if (validation) {
       setValidationError(validation);
@@ -188,102 +207,26 @@ export function TextAnalysisFeature() {
 
   const handleClear = () => {
     updateText("");
+    setExpanded(false);
     setSourceContext("");
     inputRef.current?.focus();
   };
 
   return (
     <div className="space-y-6">
-      <AnalysisComposer onSubmit={(event) => void handleSubmit(event)}>
-        <div className="aw-editor">
-          <label className="sr-only" htmlFor="text-analysis-input">
-            Claim or article text
-          </label>
-          <textarea
-            id="text-analysis-input"
-            ref={inputRef}
-            aria-describedby="text-counts"
-            value={text}
-            onChange={(e) => updateText(e.target.value)}
-            onKeyDown={(e) => {
-              if (
-                e.key === "Enter" &&
-                (e.ctrlKey || e.metaKey) &&
-                !e.nativeEvent.isComposing
-              ) {
-                e.preventDefault();
-                e.currentTarget.form?.requestSubmit();
-              }
-            }}
-            rows={5}
-            disabled={submitting}
-            placeholder="Ask a question, or paste a claim, headline, or article here…"
-          />
-          {!text && (
-            <button
-              type="button"
-              className="aw-paste"
-              onClick={() => void pasteText()}
-            >
-              <Clipboard size={16} aria-hidden="true" /> Paste
-            </button>
-          )}
-          {pasteHint && (
-            <p role="status" className="aw-hint">
-              {pasteHint}
-            </p>
-          )}
-          <div className="aw-meta">
-            {!text ? (
-              <button
-                type="button"
-                className="aw-example"
-                onClick={() => {
-                  updateText("Islamabad is the capital of Pakistan.");
-                  inputRef.current?.focus();
-                }}
-              >
-                <Sparkles size={16} aria-hidden="true" />
-                Try an example
-              </button>
-            ) : result ? (
-              <button
-                type="button"
-                className="aw-example"
-                onClick={() => reportRef.current?.focus()}
-              >
-                View results <ArrowDown size={16} aria-hidden="true" />
-              </button>
-            ) : (
-              <span className="aw-hint" role="status">
-                {isOverLimit
-                  ? "Text exceeds the character limit"
-                  : isBelowMinimum
-                    ? `Minimum ${MIN_CLAIM_CHARS} characters and ${MIN_CLAIM_WORDS} words`
-                    : isQuestion
-                      ? "Question & evidence answer"
-                      : shortClaim
-                        ? "Claim verification"
-                        : "Full text analysis"}
-              </span>
-            )}
-            <div id="text-counts" className="aw-counts">
-              <span>
-                {wordCount} {wordCount === 1 ? "word" : "words"}
-              </span>
-              <span aria-hidden="true">·</span>
-              <span
-                className={
-                  isOverLimit ? "text-amber-700 dark:text-amber-400" : ""
-                }
-              >
-                {trimmedLength.toLocaleString()} / {maxLength.toLocaleString()}{" "}
-                characters
-              </span>
-            </div>
-          </div>
-        </div>
-        <div id="text-options" hidden={!showOptions} className="aw-settings">
+      <AnalysisComposer
+        mode="text"
+        check={check}
+        submitting={submitting}
+        onSubmit={(event) => void handleSubmit(event)}
+        onCancel={handleCancel}
+        onClear={
+          text || sourceContext || validationError ? handleClear : undefined
+        }
+        progressLabel={
+          shortClaim ? "Checking cited evidence" : "Analyzing text"
+        }
+        options={
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-1.5">
               <label
@@ -294,7 +237,6 @@ export function TextAnalysisFeature() {
               </label>
               <input
                 id="text-source-context"
-                ref={contextRef}
                 type="text"
                 maxLength={
                   shortClaim && trimmedLength > 0
@@ -302,7 +244,12 @@ export function TextAnalysisFeature() {
                     : MAX_SOURCE_CONTEXT_CHARS
                 }
                 value={sourceContext}
-                onChange={(e) => setSourceContext(e.target.value)}
+                onChange={(e) => {
+                  setSourceContext(e.target.value);
+                  setResult(null);
+                  setApiError(null);
+                  setValidationError(null);
+                }}
                 disabled={submitting}
                 placeholder="Publication, URL, or context note"
                 className="h-9 w-full rounded-md border border-border-subtle bg-canvas px-3 text-sm text-ink placeholder:text-ink-muted focus:border-accent focus:outline-none"
@@ -322,8 +269,146 @@ export function TextAnalysisFeature() {
               </label>
             </div>
           </div>
+        }
+      >
+        <div className="analysis-toolbar">
+          <label htmlFor="text-analysis-input">Claim or article text</label>
+          <div>
+            {!text && (
+              <button type="button" onClick={() => void pasteText()}>
+                <Clipboard size={15} aria-hidden="true" /> Paste
+              </button>
+            )}
+            <button
+              type="button"
+              aria-label={expanded ? "Shrink editor" : "Expand editor"}
+              title={expanded ? "Shrink editor" : "Expand editor"}
+              aria-expanded={expanded}
+              aria-controls="text-analysis-input"
+              onClick={() => {
+                setExpanded(!expanded);
+                inputRef.current?.focus();
+              }}
+            >
+              {expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+            </button>
+          </div>
         </div>
-
+        <div className="analysis-editor" data-expanded={expanded}>
+          <textarea
+            id="text-analysis-input"
+            ref={inputRef}
+            dir="auto"
+            aria-describedby="text-counts"
+            aria-keyshortcuts="Control+Enter Meta+Enter"
+            value={text}
+            onChange={(e) => updateText(e.target.value)}
+            onKeyDown={(e) => {
+              if (
+                e.key === "Enter" &&
+                (e.ctrlKey || e.metaKey) &&
+                !e.nativeEvent.isComposing
+              ) {
+                e.preventDefault();
+                e.currentTarget.form?.requestSubmit();
+              }
+            }}
+            rows={6}
+            disabled={submitting}
+            placeholder="Type a claim, ask a question or paste an article…"
+          />
+          <div className="analysis-editor-info">
+            {result ? (
+              <button
+                type="button"
+                className="analysis-jump"
+                onClick={() => {
+                  reportRef.current?.focus();
+                  reportRef.current?.scrollIntoView?.({ block: "start" });
+                }}
+              >
+                View results <ArrowDown size={14} />
+              </button>
+            ) : !trimmedText ? (
+              <span className="analysis-shortcut">
+                <kbd>Ctrl</kbd> + <kbd>Enter</kbd> to analyze
+              </span>
+            ) : (
+              <span
+                role="status"
+                className={
+                  isBelowMinimum || isOverLimit || linkOnly
+                    ? "analysis-caution"
+                    : "analysis-detected"
+                }
+              >
+                {linkOnly
+                  ? "Link detected"
+                  : isOverLimit
+                    ? "Character limit exceeded"
+                    : isBelowMinimum
+                      ? `Minimum ${MIN_CLAIM_CHARS} characters and ${MIN_CLAIM_WORDS} words`
+                      : isQuestion
+                        ? "Question & evidence answer"
+                        : shortClaim
+                          ? "Claim verification"
+                          : "Full text analysis"}
+              </span>
+            )}
+            <span id="text-counts">
+              {wordCount} {wordCount === 1 ? "word" : "words"} ·{" "}
+              {trimmedLength.toLocaleString()} / {maxLength.toLocaleString()}{" "}
+              characters
+            </span>
+          </div>
+        </div>
+        {pasteHint && (
+          <p className="analysis-hint" role="status">
+            {pasteHint}
+          </p>
+        )}
+        {!text && (
+          <div className="analysis-examples">
+            <span>
+              <Sparkles size={15} aria-hidden="true" /> Try an example
+            </span>
+            {examples.map(([label, value]) => (
+              <button
+                type="button"
+                key={label}
+                onClick={() => {
+                  updateText(value);
+                  inputRef.current?.focus();
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
+        {linkOnly && (
+          <div className="analysis-link-hint">
+            {onUseUrl ? (
+              <button
+                type="button"
+                onClick={() =>
+                  onUseUrl(
+                    /^www\./i.test(trimmedText)
+                      ? "https://" + trimmedText
+                      : trimmedText,
+                  )
+                }
+              >
+                Open in URL analysis <ArrowRight size={16} />
+              </button>
+            ) : (
+              <span>
+                The URL tab already has a draft. Open it to review or replace
+                that link.
+              </span>
+            )}
+          </div>
+        )}
         {validationError && (
           <ErrorAlert title="Check input" message={validationError} />
         )}
@@ -342,55 +427,7 @@ export function TextAnalysisFeature() {
             }
           />
         )}
-
-        <div className="aw-actions">
-          <button
-            type="button"
-            className="aw-options"
-            aria-controls="text-options"
-            aria-expanded={showOptions}
-            onClick={() => setShowOptions(!showOptions)}
-          >
-            <SlidersHorizontal size={17} aria-hidden="true" /> Options
-            <ChevronDown size={15} aria-hidden="true" />
-          </button>
-          {submitting ? (
-            <Button
-              type="button"
-              variant="outline"
-              onClick={handleCancel}
-              leftIcon={<X className="h-4 w-4" aria-hidden="true" />}
-            >
-              Cancel
-            </Button>
-          ) : (
-            <Button
-              type="button"
-              variant="ghost"
-              onClick={handleClear}
-              disabled={!text && !sourceContext && !result}
-            >
-              Clear
-            </Button>
-          )}
-          <Button
-            type="submit"
-            variant="primary"
-            isLoading={submitting}
-            title="Analyze text (Ctrl or Command + Enter)"
-            rightIcon={<ArrowRight size={18} aria-hidden="true" />}
-          >
-            Analyze text
-          </Button>
-        </div>
       </AnalysisComposer>
-
-      {submitting && (
-        <LoadingState
-          title={shortClaim ? "Checking cited evidence" : "Analyzing text"}
-          description="Live source checks can take a few minutes. Keep this page open while the report is prepared."
-        />
-      )}
 
       {!submitting && result && (
         <div className="aw-report" ref={reportRef} tabIndex={-1}>

@@ -1,6 +1,6 @@
-import { Globe, Link2, X } from "lucide-react";
+import { Globe, Link2, Clipboard } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Button, ErrorAlert, LoadingState } from "../../components/ui";
+import { ErrorAlert } from "../../components/ui";
 import { useAnalysisSession } from "../../hooks";
 import { analyzeUrl } from "../../services";
 import type { AnalysisResponse } from "../../types";
@@ -12,10 +12,7 @@ import {
   validateUrlSubmission,
   type NormalizedApiError,
 } from "../../utils";
-import {
-  AnalysisComposer,
-  AnalysisOptions,
-} from "../analysis/AnalysisComposer";
+import { AnalysisComposer } from "../analysis/AnalysisComposer";
 import { InlineAnalysisReport } from "../analysis/InlineAnalysisReport";
 
 function resolveErrorAlertTitle(
@@ -34,12 +31,41 @@ function resolveErrorAlertTitle(
   return fallbackTitle;
 }
 
-export function UrlAnalysisFeature() {
+export function UrlAnalysisFeature({
+  url,
+  onChange,
+}: {
+  url: string;
+  onChange: (value: string) => void;
+}) {
   const { recordAnalysis } = useAnalysisSession();
-  const [url, setUrl] = useState("");
+  const field = useRef<HTMLInputElement>(null);
+  const [pasteHint, setPasteHint] = useState("");
+  function updateUrl(value: string) {
+    onChange(value);
+    setShowValidation(false);
+    setApiError(null);
+    setPasteHint("");
+    setResult(null);
+  }
+  async function pasteUrl() {
+    try {
+      const pasted = (await navigator.clipboard.readText()).trim();
+      if (!field.current || field.current.value || field.current.disabled)
+        return;
+      if (pasted)
+        updateUrl(/^www\./i.test(pasted) ? "https://" + pasted : pasted);
+      else setPasteHint("Copy a webpage address first.");
+    } catch {
+      setPasteHint("Paste the link directly into the URL field.");
+    }
+    field.current?.focus();
+  }
   const [sourceContext, setSourceContext] = useState("");
   const [skipCache, setSkipCache] = useState(false);
-  const [validationError, setValidationError] = useState<string | null>(null);
+  const [showValidation, setShowValidation] = useState(false);
+  const validation = validateUrlSubmission(url, sourceContext);
+  const validationError = showValidation ? validation : null;
   const [apiError, setApiError] = useState<NormalizedApiError | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<AnalysisResponse | null>(null);
@@ -53,13 +79,13 @@ export function UrlAnalysisFeature() {
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    const validation = validateUrlSubmission(url, sourceContext);
+    if (submitting) return;
     if (validation) {
-      setValidationError(validation);
+      setShowValidation(true);
       return;
     }
 
-    setValidationError(null);
+    setShowValidation(false);
     setApiError(null);
     setResult(null);
     setSubmitting(true);
@@ -96,51 +122,24 @@ export function UrlAnalysisFeature() {
   };
 
   const handleClear = () => {
-    setUrl("");
+    updateUrl("");
     setSourceContext("");
-    setValidationError(null);
-    setApiError(null);
-    setResult(null);
+    field.current?.focus();
   };
 
+  const host = validation ? "" : new URL(url.trim()).hostname;
   return (
     <div className="space-y-6">
-      <AnalysisComposer onSubmit={(event) => void handleSubmit(event)}>
-        <div className="space-y-1.5">
-          <label
-            htmlFor="url-analysis-input"
-            className="block text-xs font-medium text-ink-secondary"
-          >
-            Article or webpage URL
-          </label>
-          <div className="relative">
-            <Link2
-              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted"
-              aria-hidden="true"
-            />
-            <input
-              id="url-analysis-input"
-              aria-label="Article or webpage URL"
-              type="url"
-              maxLength={MAX_URL_CHARS}
-              value={url}
-              onChange={(e) => {
-                setUrl(e.target.value);
-                if (validationError) {
-                  setValidationError(null);
-                }
-              }}
-              disabled={submitting}
-              placeholder="https://example.com/news/article"
-              className="h-10 w-full rounded-lg border border-border-subtle bg-canvas pl-9 pr-3 text-sm text-ink placeholder:text-ink-muted focus:border-accent focus:outline-none disabled:opacity-60"
-            />
-          </div>
-          <p className="text-xs text-ink-muted">
-            Accepts public http:// or https:// HTML articles up to 2 MB.
-          </p>
-        </div>
-
-        <AnalysisOptions>
+      <AnalysisComposer
+        mode="URL"
+        onSubmit={(event) => void handleSubmit(event)}
+        submitting={submitting}
+        onCancel={handleCancel}
+        onClear={
+          url || sourceContext || validationError ? handleClear : undefined
+        }
+        progressLabel="Fetching and analyzing URL"
+        options={
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-1.5">
               <label
@@ -154,7 +153,12 @@ export function UrlAnalysisFeature() {
                 type="text"
                 maxLength={MAX_SOURCE_CONTEXT_CHARS}
                 value={sourceContext}
-                onChange={(e) => setSourceContext(e.target.value)}
+                onChange={(e) => {
+                  setSourceContext(e.target.value);
+                  setShowValidation(false);
+                  setApiError(null);
+                  setResult(null);
+                }}
                 disabled={submitting}
                 placeholder="Shared via social feed, wire outlet, or note"
                 className="h-9 w-full rounded-md border border-border-subtle bg-canvas px-3 text-sm text-ink placeholder:text-ink-muted focus:border-accent focus:outline-none"
@@ -174,8 +178,48 @@ export function UrlAnalysisFeature() {
               </label>
             </div>
           </div>
-        </AnalysisOptions>
-
+        }
+      >
+        <div className="analysis-toolbar">
+          <label htmlFor="url-analysis-input">Article or webpage URL</label>
+          {!url && (
+            <button type="button" onClick={() => void pasteUrl()}>
+              <Clipboard size={15} aria-hidden="true" /> Paste
+            </button>
+          )}
+        </div>
+        <div className="analysis-url">
+          <Link2 size={19} aria-hidden="true" />
+          <input
+            id="url-analysis-input"
+            ref={field}
+            type="url"
+            inputMode="url"
+            autoComplete="url"
+            spellCheck={false}
+            aria-describedby="analysis-url-info"
+            maxLength={MAX_URL_CHARS}
+            value={url}
+            onChange={(e) => updateUrl(e.target.value)}
+            disabled={submitting}
+            placeholder="https://example.com/news/article"
+          />
+        </div>
+        <p id="analysis-url-info" className="analysis-hint">
+          Public HTTP or HTTPS pages up to 2 MB.
+        </p>
+        {pasteHint && (
+          <p className="analysis-hint" role="status">
+            {pasteHint}
+          </p>
+        )}
+        {host && (
+          <div className="analysis-domain" role="status">
+            <Globe size={19} aria-hidden="true" />
+            <span>Website to check</span>
+            <strong dir="ltr">{host}</strong>
+          </div>
+        )}
         {validationError && (
           <ErrorAlert title="Check input" message={validationError} />
         )}
@@ -194,44 +238,7 @@ export function UrlAnalysisFeature() {
             }
           />
         )}
-
-        <div className="flex flex-wrap items-center justify-end gap-2.5 border-t border-border-subtle pt-4">
-          {submitting ? (
-            <Button
-              type="button"
-              variant="outline"
-              onClick={handleCancel}
-              leftIcon={<X className="h-4 w-4" aria-hidden="true" />}
-            >
-              Cancel
-            </Button>
-          ) : (
-            <Button
-              type="button"
-              variant="ghost"
-              onClick={handleClear}
-              disabled={!url && !sourceContext && !result}
-            >
-              Clear
-            </Button>
-          )}
-          <Button
-            type="submit"
-            variant="primary"
-            isLoading={submitting}
-            leftIcon={<Globe className="h-4 w-4" aria-hidden="true" />}
-          >
-            Analyze URL
-          </Button>
-        </div>
       </AnalysisComposer>
-
-      {submitting && (
-        <LoadingState
-          title="Fetching and analyzing URL"
-          description="Extracting article text and images, running AI models, and checking verification sources."
-        />
-      )}
 
       {!submitting && result && <InlineAnalysisReport response={result} />}
     </div>

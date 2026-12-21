@@ -27,7 +27,9 @@ from ai.ocr.tests.conftest import make_synthetic_image, make_synthetic_mp4
 from shared.contracts.enums import InputType
 
 
-def test_validate_image_accepts_jpeg_png_webp_and_exif_transpose(tmp_path: Path) -> None:
+def test_validate_image_accepts_jpeg_png_webp_and_exif_transpose(
+    tmp_path: Path,
+) -> None:
     """Validation accepts JPEG/PNG/WebP and applies EXIF orientation transposition."""
     jpg_path = make_synthetic_image(
         tmp_path / "rotated.jpg",
@@ -75,7 +77,9 @@ def test_validate_image_rejects_mismatch_oversize_and_corrupt(tmp_path: Path) ->
         validate_ocr_image_file(corrupt_jpg)
 
 
-def test_modality_aware_preprocessing_and_coordinate_backprojection(tmp_path: Path) -> None:
+def test_modality_aware_preprocessing_and_coordinate_backprojection(
+    tmp_path: Path,
+) -> None:
     """Dark screenshots invert luminance, blurry images warn, and coords back-project."""
     dark_path = make_synthetic_image(
         tmp_path / "dark_shot.png",
@@ -160,7 +164,12 @@ def test_small_glyph_roi_upscaling_deskew_and_inverse_coordinate_mapping() -> No
     draw = ImageDraw.Draw(canvas)
     font = ImageFont.load_default()
     draw.text((36, 32), "State Bank cuts policy rate by 100 bps", fill=(24, 24, 24), font=font)
-    draw.text((36, 96), "Karachi banking desks report steady yield", fill=(24, 24, 24), font=font)
+    draw.text(
+        (36, 96),
+        "Karachi banking desks report steady yield",
+        fill=(24, 24, 24),
+        font=font,
+    )
 
     wide_rgb = np.asarray(canvas, dtype=np.uint8)
     wide_out = preprocess_frame_for_ocr(wide_rgb, input_type=InputType.IMAGE)
@@ -208,3 +217,8 @@ def test_small_glyph_roi_upscaling_deskew_and_inverse_coordinate_mapping() -> No
     assert mapped_rot is not None
     assert 0.0 <= mapped_rot.x_min < mapped_rot.x_max <= 900.0
     assert 0.0 <= mapped_rot.y_min < mapped_rot.y_max <= 320.0
+
+    # skip_deskew=True keeps un-rotated view available for tilted recovery passes.
+    no_deskew = preprocess_frame_for_ocr(tilted_rgb, input_type=InputType.IMAGE, skip_deskew=True)
+    assert no_deskew.deskew_angle_deg == 0.0
+    assert no_deskew.scale_x > 1.0

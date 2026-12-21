@@ -1,14 +1,17 @@
 """Offline-safe EasyOCR engine wrapper with language and polygon validation."""
 
+import json
 import math
+import os
+import shutil
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from ai.base.fetch import stage_local_ntfs_model_dir
-from ai.base.registry import ModelRegistry, RegistryEntry, sha256_file
+from ai.base.fetch import resolve_verified_ntfs_model_dir, stage_local_ntfs_model_dir
+from ai.base.registry import ModelRegistry, RegistryEntry
 from ai.ocr.config import REPO_ROOT, OCRConfig
 from ai.ocr.engines.base import (
     OCRConfigurationError,
@@ -49,6 +52,74 @@ def validate_easyocr_languages(languages: Sequence[str]) -> tuple[str, ...]:
     return tuple(normalized)
 
 
+def _stage_easyocr_ntfs_dir(storage_dir: Path, languages: tuple[str, ...]) -> Path:
+    """Cache only the required EasyOCR .pth files on local NTFS to avoid virtual-drive stalls."""
+    resolved = Path(storage_dir).resolve()
+    if os.name != "nt":
+        return storage_dir
+    local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+    if not local_app_data:
+        return storage_dir
+    try:
+        local_root = Path(local_app_data).resolve()
+        if (
+            not resolved.drive
+            or not local_root.drive
+            or resolved.drive.upper() == local_root.drive.upper()
+        ):
+            return storage_dir
+    except OSError:
+        return storage_dir
+
+    lang_set = set(languages)
+    if lang_set <= {"en"}:
+        required = ("craft_mlt_25k.pth", "english_g2.pth")
+    elif lang_set <= {"en", "ur", "ar", "fa", "ug"}:
+        required = ("craft_mlt_25k.pth", "english_g2.pth", "arabic.pth")
+    else:
+        return stage_local_ntfs_model_dir(storage_dir, None)
+
+    try:
+        cache_dir = local_root / "multimodal-misinfo-fyp" / "model-cache" / "easyocr-unhashed"
+        stats_path = cache_dir / ".easyocr_stats.json"
+        cached_stats: dict[str, str] = {}
+        if stats_path.is_file():
+            try:
+                loaded = json.loads(stats_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    cached_stats = {str(k): str(v) for k, v in loaded.items()}
+            except (OSError, ValueError):
+                cached_stats = {}
+
+        updated_stats = dict(cached_stats)
+        dirty = False
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        for name in required:
+            src = resolved / name
+            if not src.is_file():
+                continue
+            st = src.stat()
+            sig = f"{st.st_size}:{st.st_mtime_ns}"
+            dest = cache_dir / name
+            if dest.is_file() and dest.stat().st_size == st.st_size:
+                if cached_stats.get(name) != sig:
+                    updated_stats[name] = sig
+                    dirty = True
+                continue
+            shutil.copy2(src, dest)
+            updated_stats[name] = sig
+            dirty = True
+
+        if dirty:
+            try:
+                stats_path.write_text(json.dumps(updated_stats, sort_keys=True), encoding="utf-8")
+            except OSError:
+                pass
+        return cache_dir
+    except OSError:
+        return storage_dir
+
+
 def resolve_easyocr_storage_dir(
     config: OCRConfig,
     registry: ModelRegistry | None = None,
@@ -63,12 +134,15 @@ def resolve_easyocr_storage_dir(
         sha256_val = entry.weights_sha256
         if resolved.is_file():
             if sha256_val is not None:
-                actual = sha256_file(resolved)
+                load_dir, actual = resolve_verified_ntfs_model_dir(
+                    resolved.parent, resolved, sha256_val
+                )
                 if actual != sha256_val:
                     raise OCRModelUnavailableError(
                         f"SHA-256 mismatch for EasyOCR artifact '{resolved}': "
                         f"expected {sha256_val}, got {actual}."
                     )
+                return load_dir, entry, sha256_val
             return resolved.parent, entry, sha256_val
         if resolved.is_dir():
             return resolved, entry, sha256_val
@@ -111,6 +185,17 @@ def polygon_to_axis_aligned_bounds(
     return (x_min, y_min, x_max, y_max)
 
 
+def _has_suspected_merged_words(text: str, bw: float, bh: float) -> bool:
+    """Detect wide multi-word lines where EasyOCR omitted inter-word spaces."""
+    if any(len(token) >= 12 and token.isalpha() for token in text.split()):
+        return True
+    if len(text) >= 18 and bw / max(1.0, bh) >= 6.0:
+        expected_min_spaces = max(1, int(bw / (5.0 * max(1.0, bh))))
+        if text.count(" ") < expected_min_spaces:
+            return True
+    return False
+
+
 def _easyocr_version() -> str:
     try:
         import easyocr
@@ -142,10 +227,21 @@ class EasyOCREngine:
         )
         self._storage_dir = storage_dir
         load_storage_dir = (
-            stage_local_ntfs_model_dir(storage_dir, sha256_val)
-            if _dir_has_weights(storage_dir)
-            else storage_dir
+            storage_dir
+            if self._config.download_enabled
+            else (
+                _stage_easyocr_ntfs_dir(storage_dir, self._languages)
+                if _dir_has_weights(storage_dir)
+                else storage_dir
+            )
         )
+        if not self._config.download_enabled and (set(self._languages) & {"ar", "fa", "ug", "ur"}):
+            if not (load_storage_dir / "arabic.pth").is_file():
+                raise OCRModelUnavailableError(
+                    f"EasyOCR Arabic/Urdu weights ('arabic.pth') are missing in '{storage_dir}' "
+                    f"and download_enabled={self._config.download_enabled}. "
+                    "Run `python -m ai.ocr.engines.download --languages ur en` to cache weights."
+                )
 
         use_gpu = self._config.gpu
         if reader_factory is None:
@@ -248,7 +344,7 @@ class EasyOCREngine:
         min_confidence: float,
         skip_fn: Callable[[RawTextBox], bool] | None = None,
     ) -> list[RawTextBox]:
-        """Split wide below-threshold boxes on background gaps and re-recognize word crops."""
+        """Split wide below-threshold or space-glued boxes on background gaps cleanly."""
         if not boxes or not hasattr(self._reader, "recognize"):
             return list(boxes)
 
@@ -257,16 +353,18 @@ class EasyOCREngine:
         for box in boxes:
             bw = box.x_max - box.x_min
             bh = box.y_max - box.y_min
-            if (
-                box.confidence >= min_confidence
-                or bw <= 2.2 * max(1.0, bh)
-                or (skip_fn is not None and skip_fn(box))
-            ):
+            if bw <= 2.2 * max(1.0, bh) or (skip_fn is not None and skip_fn(box)):
+                refined.append(box)
+                continue
+
+            is_low_conf = box.confidence < min_confidence
+            is_glued = _has_suspected_merged_words(box.text, bw, bh)
+            if not is_low_conf and not is_glued:
                 refined.append(box)
                 continue
 
             split_boxes = self._split_and_recognize_box(rgb_image, box, img_w=img_w, img_h=img_h)
-            if not split_boxes:
+            if not split_boxes or len(split_boxes) <= 1:
                 refined.append(box)
                 continue
 
@@ -277,10 +375,45 @@ class EasyOCREngine:
                 if item.confidence >= min_confidence and len(item.text) >= 2
             ]
             kept_chars = sum(len(item.text.replace(" ", "")) for item in kept)
+            total_split_chars = sum(len(item.text.replace(" ", "")) for item in split_boxes)
+
+            if not is_low_conf:
+                # Only split an already reliable box when all word crops stay reliable
+                # and preserve virtually all characters while adding word separation.
+                if (
+                    len(split_boxes) > len(box.text.split())
+                    and all(item.confidence >= min_confidence for item in split_boxes)
+                    and kept_chars >= int(round(0.88 * orig_chars))
+                    and total_split_chars <= int(round(1.25 * orig_chars)) + 2
+                ):
+                    refined.extend(split_boxes)
+                else:
+                    refined.append(box)
+                continue
+
+            weak_split_loss = sum(
+                len(item.text.replace(" ", ""))
+                for item in split_boxes
+                if item.confidence < min_confidence
+            )
+            split_total_weight = sum(
+                max(1, len(item.text.replace(" ", ""))) for item in split_boxes
+            )
+            split_weighted_conf = sum(
+                max(1, len(item.text.replace(" ", ""))) * item.confidence for item in split_boxes
+            ) / float(max(1, split_total_weight))
+            is_rtl_engine = bool(set(self._languages) & {"ar", "fa", "ug", "ur"})
             if (
                 kept
                 and (sum(item.confidence for item in kept) / float(len(kept))) > box.confidence
-                and kept_chars >= int(round(0.70 * orig_chars))
+                and kept_chars >= int(round(0.75 * orig_chars))
+                and weak_split_loss <= max(2, int(round(0.20 * orig_chars)))
+            ) or (
+                is_rtl_engine
+                and kept
+                and total_split_chars >= int(round(0.85 * orig_chars))
+                and total_split_chars <= int(round(1.25 * orig_chars)) + 2
+                and split_weighted_conf >= box.confidence + 0.08
             ):
                 refined.extend(split_boxes)
             else:
@@ -302,19 +435,27 @@ class EasyOCREngine:
         y0 = max(0, int(math.floor(box.y_min)))
         x1 = min(img_w, int(math.ceil(box.x_max)))
         y1 = min(img_h, int(math.ceil(box.y_max)))
-        if (x1 - x0) < 24 or (y1 - y0) < 8:
+        bw = x1 - x0
+        bh = y1 - y0
+        if bw < 24 or bh < 8:
             return None
 
         patch = cv2.cvtColor(rgb_image[y0:y1, x0:x1], cv2.COLOR_RGB2GRAY)
         border_pixels = np.concatenate((patch[0, :], patch[-1, :], patch[:, 0], patch[:, -1]))
         bg_med = float(np.median(border_pixels))
         diff = np.abs(patch.astype(np.float32) - bg_med)
-        thresh = max(12.0, float(np.percentile(diff, 99.0)) * 0.24)
-        col_ink = (diff >= thresh).any(axis=0)
+        p99 = float(np.percentile(diff, 99.0))
+        thresh = max(12.0, p99 * 0.24)
+        row_ink = (diff >= thresh).sum(axis=1)
+        active_rows = np.where(row_ink >= max(2, int(round(bw * 0.015))))[0]
+        cy0, cy1 = (
+            (int(active_rows.min()), int(active_rows.max()) + 1) if len(active_rows) else (0, bh)
+        )
+        col_ink = (diff[cy0:cy1, :] >= thresh).any(axis=0)
 
-        h_box = y1 - y0
+        h_box = bh
         min_gap = max(3, int(round(h_box * 0.16)))
-        spans: list[tuple[int, int]] = []
+        raw_spans: list[tuple[int, int]] = []
         in_word = False
         word_start = 0
         zero_run = 0
@@ -329,17 +470,35 @@ class EasyOCREngine:
                 if zero_run >= min_gap:
                     word_end = col_idx - zero_run + 1
                     if word_end > word_start:
-                        spans.append((word_start, word_end))
+                        raw_spans.append((word_start, word_end))
                     in_word = False
                     zero_run = 0
         if in_word and (len(col_ink) - zero_run) > word_start:
-            spans.append((word_start, len(col_ink) - zero_run))
+            raw_spans.append((word_start, len(col_ink) - zero_run))
+
+        spans: list[tuple[int, int]] = []
+        for sp_start, sp_end in raw_spans:
+            if spans:
+                prev_start, prev_end = spans[-1]
+                gap = sp_start - prev_end
+                prev_w = prev_end - prev_start
+                cur_w = sp_end - sp_start
+                if (prev_w < 0.42 * h_box or cur_w < 0.42 * h_box) and gap < 0.25 * h_box:
+                    spans[-1] = (prev_start, sp_end)
+                    continue
+            spans.append((sp_start, sp_end))
 
         if len(spans) <= 1:
             return None
 
-        pad_x = max(4, int(round(h_box * 0.15)))
-        horiz_list = [[max(0, ws - pad_x), min(x1 - x0, we + pad_x), 0, h_box] for ws, we in spans]
+        max_pad = max(3, int(round(h_box * 0.15)))
+        horiz_list = []
+        for idx, (ws, we) in enumerate(spans):
+            left_gap = ws if idx == 0 else (ws - spans[idx - 1][1])
+            right_gap = (bw - we) if idx == len(spans) - 1 else (spans[idx + 1][0] - we)
+            pad_l = min(max_pad, max(1, left_gap // 2))
+            pad_r = min(max_pad, max(1, right_gap // 2))
+            horiz_list.append([max(0, ws - pad_l), min(bw, we + pad_r), 0, h_box])
         try:
             raw_words = self._reader.recognize(
                 rgb_image[y0:y1, x0:x1],

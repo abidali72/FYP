@@ -564,8 +564,34 @@ _ANTONYM_PAIRS: tuple[tuple[frozenset[str], frozenset[str]], ...] = (
         frozenset({"alive", "survived", "survives", "recovered"}),
     ),
     (
-        frozenset({"increased", "raised", "rose", "surged", "spiked", "hike", "hiked"}),
-        frozenset({"decreased", "fell", "dropped", "declined", "unchanged", "flat", "cut"}),
+        frozenset(
+            {
+                "increased",
+                "increase",
+                "raised",
+                "raises",
+                "raise",
+                "rose",
+                "surged",
+                "spiked",
+                "hike",
+                "hiked",
+            }
+        ),
+        frozenset(
+            {
+                "decreased",
+                "decrease",
+                "fell",
+                "dropped",
+                "declined",
+                "unchanged",
+                "flat",
+                "cut",
+                "slash",
+                "slashed",
+            }
+        ),
     ),
     (
         frozenset({"ceased", "stopped", "halted", "ended", "discontinued"}),
@@ -741,7 +767,9 @@ _META_CLAIM_PREFIX_RE = re.compile(
 _SPECULATION_PATTERNS = re.compile(
     r"\b(?:may|might|could|would|risks?|warn(?:ed|s|ing)?|project(?:ed|s|ing)?|"
     r"forecast(?:ed|s)?|propos(?:ed|es|ing)?|drafting|considering|weighing|"
-    r"plans?\s+to|could\s+be|by\s+20(?:2[7-9]|3\d|4\d))\b",
+    r"plans?\s+to|could\s+be|urges?\s+readiness|set\s+to\s+announce|coming\s+today|"
+    r"likely\s+to\s+(?:hold|cut|raise|keep|announce|remain)|"
+    r"by\s+20(?:2[7-9]|3\d|4\d))\b",
     re.IGNORECASE,
 )
 
@@ -1137,6 +1165,58 @@ def normalize_fact_check_rating(rating: str | None) -> NewsStanceHint:
     return "related"
 
 
+_UNCHANGED_STATE_WORDS: frozenset[str] = frozenset(
+    {
+        "unchanged",
+        "steady",
+        "held",
+        "holds",
+        "hold",
+        "kept",
+        "keeps",
+        "keep",
+        "maintained",
+        "maintains",
+        "remain",
+        "remains",
+        "remained",
+        "flat",
+    }
+)
+_MOVEMENT_TO_WORDS: frozenset[str] = frozenset(
+    {
+        "raised",
+        "raises",
+        "raise",
+        "hiked",
+        "hike",
+        "increased",
+        "increase",
+        "cut",
+        "slashed",
+        "slash",
+        "decreased",
+        "decrease",
+        "lowered",
+        "lower",
+        "rose",
+        "fell",
+        "dropped",
+    }
+)
+
+
+def _is_same_target_unchanged_transition(claim_text: str, passage_text: str) -> bool:
+    """True when claim says a metric held unchanged at X and passage reports a prior move to X."""
+    c_words = set(re.findall(r"[a-z]+", claim_text.lower()))
+    p_words = set(re.findall(r"[a-z]+", passage_text.lower()))
+    if not (c_words & _UNCHANGED_STATE_WORDS and p_words & _MOVEMENT_TO_WORDS):
+        return False
+    c_nums = _extract_numeric_tokens(claim_text)
+    p_nums = _extract_numeric_tokens(passage_text)
+    return bool(c_nums and p_nums and c_nums.issubset(p_nums))
+
+
 def _has_antonym_conflict(claim_words: set[str], passage_words: set[str]) -> bool:
     for left, right in _ANTONYM_PAIRS:
         if (claim_words & left and passage_words & right) or (
@@ -1401,7 +1481,10 @@ def _has_incompatible_metric_contradiction(
     coverage: float,
 ) -> bool:
     """Detect conflicting non-year metrics on tightly overlapping claim/passage subjects."""
-    if coverage < 0.35 or len(substantive_shared) < 2:
+    c_pct = "%" in _normalize_percent_phrasing(claim_text)
+    p_pct = "%" in _normalize_percent_phrasing(passage_text)
+    relaxed_pct_overlap = c_pct and p_pct and len(substantive_shared) >= 3 and coverage >= 0.25
+    if not relaxed_pct_overlap and (coverage < 0.35 or len(substantive_shared) < 2):
         return False
     c_vals = [float(n) for n in _extract_numeric_tokens(claim_text)]
     p_vals = [float(n) for n in _extract_numeric_tokens(passage_text)]
@@ -1454,6 +1537,7 @@ def classify_stance(
     *,
     entities: Sequence[NamedEntity] | None = None,
     source_type: EvidenceSourceType = "news",
+    title: str = "",
 ) -> NewsStanceHint:
     """Classify passage stance with negation, antonym, and background-context guards."""
     haystack = re.sub(r"\s+", " ", passage_text).lower().strip()
@@ -1478,12 +1562,21 @@ def classify_stance(
     shared_terms = claim_terms & passage_terms
     substantive_shared = shared_terms - _GENERIC_CORROBORATION_TERMS
     overlap = len(shared_terms)
-    if overlap < 2 or not _has_topic_terms(substantive_shared):
+    title_affirms = bool(
+        title
+        and source_type == "news"
+        and _title_affirms_claim_core(claim_or_query, title, entities=entities)
+    )
+    if not title_affirms and (overlap < 2 or not _has_topic_terms(substantive_shared)):
         return "related"
 
     claim_raw_words = set(re.findall(r"[a-z]+", claim_or_query.lower()))
     passage_raw_words = set(re.findall(r"[a-z]+", haystack))
-    if _has_antonym_conflict(claim_raw_words, passage_raw_words):
+    if (
+        not title_affirms
+        and _has_antonym_conflict(claim_raw_words, passage_raw_words)
+        and not _is_same_target_unchanged_transition(claim_or_query, passage_text)
+    ):
         return "contradicting"
 
     predicate_terms = (claim_terms - entity_terms) - _GENERIC_CORROBORATION_TERMS
@@ -1495,7 +1588,8 @@ def classify_stance(
     )
     passage_neg = bool(passage_raw_words & _NEGATION_MARKERS)
     if (
-        not negated_false
+        not title_affirms
+        and not negated_false
         and not claim_neg
         and passage_neg
         and _has_targeted_negation(
@@ -1520,14 +1614,18 @@ def classify_stance(
         return "related"
 
     # Require substantive domain overlap (exclude generic words like 'leaked'/'confirm').
-    if len(substantive_shared) < 2:
+    if not title_affirms and len(substantive_shared) < 2:
         return "related"
 
-    if source_type == "news" and _has_incompatible_metric_contradiction(
-        claim_or_query,
-        passage_text,
-        substantive_shared=substantive_shared,
-        coverage=coverage,
+    if (
+        source_type == "news"
+        and not title_affirms
+        and _has_incompatible_metric_contradiction(
+            claim_or_query,
+            passage_text,
+            substantive_shared=substantive_shared,
+            coverage=coverage,
+        )
     ):
         return "contradicting"
 
@@ -1561,12 +1659,12 @@ def classify_stance(
         return "related"
 
     non_date_predicates = predicate_terms - _CALENDAR_MONTH_TERMS
-    if len(non_date_predicates) >= 4:
+    if not title_affirms and len(non_date_predicates) >= 4:
         non_date_hits = len(non_date_predicates & passage_terms)
         if non_date_hits / len(non_date_predicates) < 0.28:
             return "related"
 
-    if len(substantive_shared) < 3 and coverage < 0.30:
+    if not title_affirms and len(substantive_shared) < 3 and coverage < 0.30:
         return "related"
 
     return "corroborating"
@@ -1885,9 +1983,20 @@ def _extract_distinct_entities(text: str) -> set[str]:
     return entities
 
 
+def _normalize_percent_phrasing(text: str) -> str:
+    """Normalize '12pc', '12 pct', '12 per cent', and '12 percent' to '12%'."""
+    return re.sub(
+        r"(?<!\w)(\d+(?:\.\d+)?)\s*(?:%|pc\.?|pct\.?|per\s+cent|percent)(?!\w)",
+        r"\1%",
+        text,
+        flags=re.IGNORECASE,
+    )
+
+
 def _extract_numeric_tokens(text: str) -> set[str]:
     """Normalize standalone numbers/percentages and spelled scales for compatibility checks."""
     nums: set[str] = set()
+    normalized = _normalize_percent_phrasing(text.lower())
     pattern = re.compile(
         r"(?<!\w)(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(?:([km])|(thousand|million|billion)\b)?(%?)(?!\w)",
         re.IGNORECASE,
@@ -1899,7 +2008,7 @@ def _extract_numeric_tokens(text: str) -> set[str]:
         "million": 1_000_000,
         "billion": 1_000_000_000,
     }
-    for match in pattern.finditer(text.lower()):
+    for match in pattern.finditer(normalized):
         raw, short_mult, word_mult, _pct = match.groups()
         mult = short_mult or word_mult or ""
         clean = raw.replace(",", "")
@@ -1938,6 +2047,365 @@ def _is_approximate_quantity_match(claim_text: str, passage_text: str) -> bool:
     return False
 
 
+_LOCATION_TO_COUNTRY: dict[str, str] = {
+    "afghanistan": "afghanistan",
+    "afghan": "afghanistan",
+    "kabul": "afghanistan",
+    "argentina": "argentina",
+    "argentine": "argentina",
+    "australia": "australia",
+    "australian": "australia",
+    "sydney": "australia",
+    "canberra": "australia",
+    "austria": "austria",
+    "vienna": "austria",
+    "bangladesh": "bangladesh",
+    "dhaka": "bangladesh",
+    "belgium": "belgium",
+    "brussels": "belgium",
+    "brazil": "brazil",
+    "brazilian": "brazil",
+    "canada": "canada",
+    "canadian": "canada",
+    "ottawa": "canada",
+    "toronto": "canada",
+    "chile": "chile",
+    "chilean": "chile",
+    "china": "china",
+    "chinese": "china",
+    "beijing": "china",
+    "shanghai": "china",
+    "colombia": "colombia",
+    "colombian": "colombia",
+    "denmark": "denmark",
+    "danish": "denmark",
+    "egypt": "egypt",
+    "egyptian": "egypt",
+    "cairo": "egypt",
+    "ethiopia": "ethiopia",
+    "ethiopian": "ethiopia",
+    "france": "france",
+    "french": "france",
+    "germany": "germany",
+    "german": "germany",
+    "berlin": "germany",
+    "ghana": "ghana",
+    "ghanaian": "ghana",
+    "greece": "greece",
+    "greek": "greece",
+    "athens": "greece",
+    "hungary": "hungary",
+    "hungarian": "hungary",
+    "india": "india",
+    "indian": "india",
+    "delhi": "india",
+    "mumbai": "india",
+    "new delhi": "india",
+    "indonesia": "indonesia",
+    "indonesian": "indonesia",
+    "jakarta": "indonesia",
+    "iran": "iran",
+    "iranian": "iran",
+    "tehran": "iran",
+    "iraq": "iraq",
+    "iraqi": "iraq",
+    "baghdad": "iraq",
+    "ireland": "ireland",
+    "irish": "ireland",
+    "dublin": "ireland",
+    "israel": "israel",
+    "israeli": "israel",
+    "italy": "italy",
+    "italian": "italy",
+    "rome": "italy",
+    "japan": "japan",
+    "japanese": "japan",
+    "tokyo": "japan",
+    "jordan": "jordan",
+    "jordanian": "jordan",
+    "kazakhstan": "kazakhstan",
+    "kenya": "kenya",
+    "kenyan": "kenya",
+    "nairobi": "kenya",
+    "kuwait": "kuwait",
+    "kuwaiti": "kuwait",
+    "lebanon": "lebanon",
+    "lebanese": "lebanon",
+    "beirut": "lebanon",
+    "malaysia": "malaysia",
+    "malaysian": "malaysia",
+    "mexico": "mexico",
+    "mexican": "mexico",
+    "morocco": "morocco",
+    "moroccan": "morocco",
+    "nepal": "nepal",
+    "nepali": "nepal",
+    "kathmandu": "nepal",
+    "netherlands": "netherlands",
+    "dutch": "netherlands",
+    "amsterdam": "netherlands",
+    "new zealand": "new zealand",
+    "nigeria": "nigeria",
+    "nigerian": "nigeria",
+    "lagos": "nigeria",
+    "abuja": "nigeria",
+    "norway": "norway",
+    "norwegian": "norway",
+    "oslo": "norway",
+    "oman": "oman",
+    "omani": "oman",
+    "pakistan": "pakistan",
+    "pakistani": "pakistan",
+    "islamabad": "pakistan",
+    "karachi": "pakistan",
+    "lahore": "pakistan",
+    "peshawar": "pakistan",
+    "quetta": "pakistan",
+    "rawalpindi": "pakistan",
+    "sindh": "pakistan",
+    "punjab": "pakistan",
+    "balochistan": "pakistan",
+    "kurram": "pakistan",
+    "sbp": "pakistan",
+    "state bank of pakistan": "pakistan",
+    "palestine": "palestine",
+    "palestinian": "palestine",
+    "gaza": "palestine",
+    "peru": "peru",
+    "peruvian": "peru",
+    "philippines": "philippines",
+    "philippine": "philippines",
+    "manila": "philippines",
+    "poland": "poland",
+    "polish": "poland",
+    "warsaw": "poland",
+    "portugal": "portugal",
+    "portuguese": "portugal",
+    "qatar": "qatar",
+    "qatari": "qatar",
+    "doha": "qatar",
+    "romania": "romania",
+    "romanian": "romania",
+    "russia": "russia",
+    "russian": "russia",
+    "moscow": "russia",
+    "saudi arabia": "saudi arabia",
+    "saudi": "saudi arabia",
+    "riyadh": "saudi arabia",
+    "singapore": "singapore",
+    "south africa": "south africa",
+    "south african": "south africa",
+    "south korea": "south korea",
+    "korean": "south korea",
+    "seoul": "south korea",
+    "spain": "spain",
+    "spanish": "spain",
+    "madrid": "spain",
+    "sri lanka": "sri lanka",
+    "colombo": "sri lanka",
+    "sudan": "sudan",
+    "sudanese": "sudan",
+    "sweden": "sweden",
+    "swedish": "sweden",
+    "switzerland": "switzerland",
+    "swiss": "switzerland",
+    "geneva": "switzerland",
+    "zurich": "switzerland",
+    "syria": "syria",
+    "syrian": "syria",
+    "damascus": "syria",
+    "taiwan": "taiwan",
+    "taiwanese": "taiwan",
+    "tanzania": "tanzania",
+    "tanzanian": "tanzania",
+    "thailand": "thailand",
+    "thai": "thailand",
+    "bangkok": "thailand",
+    "turkey": "turkey",
+    "turkish": "turkey",
+    "turkiye": "turkey",
+    "ankara": "turkey",
+    "istanbul": "turkey",
+    "uae": "uae",
+    "united arab emirates": "uae",
+    "dubai": "uae",
+    "abu dhabi": "uae",
+    "ukraine": "ukraine",
+    "ukrainian": "ukraine",
+    "kyiv": "ukraine",
+    "united kingdom": "uk",
+    "uk": "uk",
+    "britain": "uk",
+    "british": "uk",
+    "england": "uk",
+    "london": "uk",
+    "united states": "usa",
+    "usa": "usa",
+    "america": "usa",
+    "american": "usa",
+    "texas": "usa",
+    "california": "usa",
+    "uruguay": "uruguay",
+    "uruguayan": "uruguay",
+    "montevideo": "uruguay",
+    "venezuela": "venezuela",
+    "venezuelan": "venezuela",
+    "vietnam": "vietnam",
+    "vietnamese": "vietnam",
+    "yemen": "yemen",
+    "yemeni": "yemen",
+    "zimbabwe": "zimbabwe",
+}
+
+_COUNTRY_TOKEN_RE = re.compile(
+    r"\b("
+    + "|".join(re.escape(k) for k in sorted(_LOCATION_TO_COUNTRY, key=len, reverse=True))
+    + r")\b",
+    re.IGNORECASE,
+)
+
+_HEADLINE_NON_ENTITY_WORDS: frozenset[str] = frozenset(
+    {
+        "announces",
+        "announce",
+        "announced",
+        "bank",
+        "benchmark",
+        "businesses",
+        "central",
+        "coming",
+        "decision",
+        "expansive",
+        "final",
+        "holds",
+        "holding",
+        "interest",
+        "keep",
+        "keeping",
+        "keeps",
+        "kept",
+        "key",
+        "last",
+        "leave",
+        "leaves",
+        "leaving",
+        "likely",
+        "maintain",
+        "maintained",
+        "maintains",
+        "meeting",
+        "monetary",
+        "new",
+        "officials",
+        "percent",
+        "policy",
+        "rate",
+        "rates",
+        "says",
+        "slam",
+        "slams",
+        "unchanged",
+        "urges",
+        "warns",
+    }
+)
+
+_HOLD_RATE_SYNONYMS: frozenset[str] = frozenset(
+    {
+        "hold",
+        "holds",
+        "held",
+        "keep",
+        "keeps",
+        "kept",
+        "maintain",
+        "maintains",
+        "maintained",
+        "unchanged",
+        "left",
+        "steady",
+        "status",
+        "quo",
+    }
+)
+
+
+def _extract_countries(text: str) -> set[str]:
+    """Extract canonical country identifiers from country names, demonyms, and major cities."""
+    found: set[str] = set()
+    for match in _COUNTRY_TOKEN_RE.finditer(text):
+        key = match.group(1).lower()
+        # Require uppercase for bare 'us' if checked separately; here only unambiguous keys exist.
+        found.add(_LOCATION_TO_COUNTRY[key])
+    # Distinguish Paris, Texas vs Paris, France only via explicit qualifiers handled elsewhere.
+    return found
+
+
+def _title_affirms_claim_core(
+    claim_text: str,
+    title: str,
+    *,
+    entities: Sequence[NamedEntity] | None = None,
+) -> bool:
+    """Return True when a news headline affirms the claim's core entity, action, and numbers."""
+    clean_title = re.sub(r"\s+", " ", title or "").strip()
+    if not clean_title or "?" in clean_title:
+        return False
+    t_low = clean_title.lower()
+    if _headline_declares_false(clean_title):
+        return False
+    if any(cue in t_low for cue in _REFUTATION_CUES):
+        return False
+    if any(cue in t_low for cue in _RUMOR_HEADLINE_CUES):
+        return False
+    if _SPECULATION_PATTERNS.search(clean_title) and not _SPECULATION_PATTERNS.search(claim_text):
+        return False
+    t_words = set(re.findall(r"[a-z]+", t_low))
+    c_words = set(re.findall(r"[a-z]+", claim_text.lower()))
+    if (t_words & _NEGATION_MARKERS) and not (c_words & _NEGATION_MARKERS):
+        return False
+
+    c_cty = _extract_countries(claim_text)
+    t_cty = _extract_countries(clean_title)
+    if c_cty and t_cty and c_cty.isdisjoint(t_cty):
+        return False
+
+    if _has_antonym_conflict(c_words, t_words):
+        return False
+
+    # Require numeric agreement when the claim specifies concrete quantities.
+    c_nums = _extract_numeric_tokens(claim_text)
+    if c_nums:
+        t_nums = _extract_numeric_tokens(clean_title)
+        if not t_nums or not c_nums.issubset(t_nums):
+            return False
+
+    def _canon_core(txt: str) -> set[str]:
+        norm = txt.lower()
+        for syn, can in _DISTINCT_ENTITY_SYNONYMS.items():
+            if len(syn) >= 3 and syn in norm:
+                norm = re.sub(rf"\b{re.escape(syn)}\b", can, norm)
+        norm = _normalize_percent_phrasing(norm)
+        raw = set(tokenize_terms(norm)) - _GENERIC_CORROBORATION_TERMS
+        if raw & _HOLD_RATE_SYNONYMS:
+            raw = (raw - _HOLD_RATE_SYNONYMS) | {"hold_unchanged"}
+        return raw
+
+    c_core = _canon_core(claim_text)
+    t_core = _canon_core(clean_title)
+    shared = c_core & t_core
+    ent_terms = _infer_proper_noun_terms(claim_text, entities)
+    # Require >= 3 overlapping core concepts (or >= 2 when backed by matching numeric tokens).
+    needed = 2 if c_nums else 3
+    if len(shared) < needed:
+        return False
+    if not _has_topic_terms(shared):
+        return False
+    # Guard against matching solely on a shared country/person name with no action/predicate term.
+    pred_shared = shared - ent_terms - c_cty - t_cty
+    return len(pred_shared) >= 1
+
+
 def _has_entity_or_location_conflict(
     claim_text: str,
     passage_text: str,
@@ -1945,6 +2413,11 @@ def _has_entity_or_location_conflict(
     for_contradiction: bool = False,
 ) -> bool:
     """Detect when claim and passage center on incompatible named locations, orgs, or people."""
+    c_countries = _extract_countries(claim_text)
+    p_countries = _extract_countries(passage_text)
+    if c_countries and p_countries and c_countries.isdisjoint(p_countries):
+        return True
+
     c_ents = _extract_distinct_entities(claim_text)
     p_ents = _extract_distinct_entities(passage_text)
     if not c_ents or not p_ents:
@@ -2054,7 +2527,13 @@ def _has_entity_or_location_conflict(
     }
     if shared_non_ent or len(overlap_ents) == 1:
         for mc in missing_c:
+            mc_words = set(mc.split())
+            if mc_words and mc_words <= _HEADLINE_NON_ENTITY_WORDS:
+                continue
             for ep in extra_p:
+                ep_words = set(ep.split())
+                if ep_words and ep_words <= _HEADLINE_NON_ENTITY_WORDS:
+                    continue
                 if (mc == "pakistan" and ep in pakistan_subregions) or (
                     ep == "pakistan" and mc in pakistan_subregions
                 ):
@@ -2062,6 +2541,11 @@ def _has_entity_or_location_conflict(
                 if any(s in mc.split() for s in non_homonym_org_suffixes) or any(
                     s in ep.split() for s in non_homonym_org_suffixes
                 ):
+                    continue
+                # Avoid treating Title-Case headline clauses with common verbs as entity conflicts.
+                if len(ep.split()) >= 2 and (ep_words & _HEADLINE_NON_ENTITY_WORDS):
+                    continue
+                if len(mc.split()) >= 2 and (mc_words & _HEADLINE_NON_ENTITY_WORDS):
                     continue
                 if (mc in qualifiers or len(mc.split()) >= 2) and (
                     ep in qualifiers or len(ep.split()) >= 2
@@ -2179,6 +2663,10 @@ def apply_factual_stance_guards(
 
     # Unrelated numeric or encyclopedic background cannot stand as a contradiction
     if resolved == "contradicting" and not explicit_false_headline and not has_explicit_refute:
+        if title_str and _title_affirms_claim_core(claim_text, title_str):
+            return "related"
+        if _is_same_target_unchanged_transition(claim_text, passage_text):
+            return "related"
         if not _has_contradiction_subject_overlap(claim_text, passage_text):
             return "related"
         if _is_approximate_quantity_match(claim_text, passage_text):
@@ -2221,12 +2709,21 @@ def _has_explicit_negation_cue(claim_text: str, title: str, body_full: str) -> b
     doc_low = body_full.lower()
     if any(guard in doc_low for guard in _NEGATED_FALSE_GUARDS):
         return False
+    if (
+        title
+        and not _headline_declares_false(title)
+        and _title_affirms_claim_core(claim_text, title)
+    ):
+        return False
     return (
         _headline_declares_false(title)
         or any(cue in doc_low for cue in _REFUTATION_CUES)
-        or _has_antonym_conflict(
-            set(re.findall(r"[a-z]+", claim_text.lower())),
-            set(re.findall(r"[a-z]+", doc_low)),
+        or (
+            _has_antonym_conflict(
+                set(re.findall(r"[a-z]+", claim_text.lower())),
+                set(re.findall(r"[a-z]+", doc_low)),
+            )
+            and not _is_same_target_unchanged_transition(claim_text, body_full)
         )
     )
 
@@ -2388,6 +2885,7 @@ def rerank_evidence_passages(
                 doc_text,
                 entities=entities,
                 source_type=cand.source_type,
+                title=cand.title if cand.source_type == "news" else "",
             )
             has_explicit_refute = _headline_declares_false(cand.title) or any(
                 cue in doc_text.lower() for cue in _REFUTATION_CUES
@@ -2587,11 +3085,48 @@ def rerank_evidence_passages(
                                 ):
                                     resolved_stance = "related"
                             else:
-                                has_explicit_neg_signal = explicit_neg or con >= 0.25
+                                has_metric_conflict = (
+                                    cand.source_type == "news"
+                                    and _has_incompatible_metric_contradiction(
+                                        claim_text,
+                                        body_full,
+                                        substantive_shared=(
+                                            set(tokenize_terms(claim_text))
+                                            & set(tokenize_terms(body_full))
+                                        )
+                                        - _GENERIC_CORROBORATION_TERMS,
+                                        coverage=(
+                                            len(
+                                                (
+                                                    set(tokenize_terms(claim_text))
+                                                    & set(tokenize_terms(body_full))
+                                                )
+                                                - _GENERIC_CORROBORATION_TERMS
+                                            )
+                                            / max(
+                                                1,
+                                                len(
+                                                    set(tokenize_terms(claim_text))
+                                                    - _GENERIC_CORROBORATION_TERMS
+                                                ),
+                                            )
+                                        ),
+                                    )
+                                )
+                                has_explicit_neg_signal = (
+                                    explicit_neg or con >= 0.25 or has_metric_conflict
+                                )
+                                title_confirms = (
+                                    cand.source_type == "news"
+                                    and _title_affirms_claim_core(
+                                        claim_text, cand.title, entities=entities
+                                    )
+                                )
                                 if (
                                     old_stance == "contradicting"
                                     and ent < 0.35
                                     and has_explicit_neg_signal
+                                    and not title_confirms
                                 ):
                                     resolved_stance = "contradicting"
                                 elif (
@@ -2599,6 +3134,7 @@ def rerank_evidence_passages(
                                     and not explicit_neg
                                     and (
                                         (ent >= 0.28 and ent > (con + 0.15) and rel_score >= 0.35)
+                                        or (title_confirms and con < 0.15 and rel_score >= 0.45)
                                         or (
                                             sem_score is not None
                                             and sem_score >= 0.78

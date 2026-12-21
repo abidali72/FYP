@@ -121,14 +121,19 @@ def get_ocr_service(settings: SettingsDep) -> OCRServiceProtocol:
     global _cached_ocr
     reg_path = settings.resolve_repo_path(settings.model_registry_path)
     mtime_ns = reg_path.stat().st_mtime_ns if reg_path.exists() else None
-    key = (str(reg_path), mtime_ns)
+    key = (str(reg_path), mtime_ns, bool(settings.enable_urdu_ocr))
     with _service_lock:
         if _cached_ocr is not None and _cached_ocr[0] == key:
             return _cached_ocr[1]
         from ai.ocr.config import OCRConfig
         from ai.ocr.inference.service import OCRService
 
-        instance = OCRService(OCRConfig(registry_path=reg_path))
+        instance = OCRService(
+            OCRConfig(
+                registry_path=reg_path,
+                auto_detect_urdu=bool(settings.enable_urdu_ocr),
+            )
+        )
         _cached_ocr = (key, instance)
         return instance
 

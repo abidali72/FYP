@@ -2,15 +2,15 @@ import { useEffect, useState, type FormEvent } from "react";
 import {
   ArrowRight,
   Check,
-  Copy,
+  ArrowUpRight,
+  ChevronDown,
+  ShieldCheck,
   Eye,
   EyeOff,
   Layers,
   LockKeyhole,
-  LogOut,
   Mail,
   Plus,
-  UsersRound,
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import accountKey from "../assets/account-key.webp";
@@ -18,15 +18,10 @@ import { ErrorAlert, LoadingState } from "../components/ui";
 import { useAnalysisSession } from "../hooks/analysisSessionContext";
 import {
   addWorkspace,
-  grantMembership,
   loadAccount,
-  loadMembers,
-  revokeMembership,
   signIn,
   signOut,
   type AccountSession,
-  type GrantedRole,
-  type WorkspaceMember,
 } from "../services/accountService";
 import {
   getSelectedWorkspace,
@@ -34,40 +29,16 @@ import {
 } from "../services/workspaceSelection";
 import { normalizeApiError, type NormalizedApiError } from "../utils/errors";
 
+import { AccountProfile } from "./AccountProfile";
+import { WorkspaceMembers } from "./WorkspaceMembers";
 import "./AccountPage.css";
 
-function AccountId({ id }: { id: string }) {
-  const [status, setStatus] = useState("");
-  async function copyId() {
-    try {
-      await navigator.clipboard.writeText(id);
-      setStatus("Copied");
-    } catch {
-      setStatus("Select the ID to copy it manually.");
-    }
-  }
-  return (
-    <div>
-      <label htmlFor="account-id">Account ID</label>
-      <div className="ac-field">
-        <output id="account-id">{id}</output>
-        <button
-          type="button"
-          onClick={() => void copyId()}
-          aria-label="Copy account ID"
-          title="Copy account ID"
-        >
-          {status === "Copied" ? <Check size={18} /> : <Copy size={17} />}
-        </button>
-      </div>
-      {status && (
-        <p className="ac-note" role="status">
-          {status}
-        </p>
-      )}
-    </div>
-  );
-}
+const roleGuide = {
+  owner: "You can manage members, assign admins and run analyses.",
+  admin: "You can manage analysts and viewers and run analyses.",
+  analyst: "You can run analyses and review saved reports.",
+  viewer: "You have read-only access to this workspace.",
+};
 
 export function AccountPage() {
   const { clearAnalysisSession } = useAnalysisSession();
@@ -78,8 +49,10 @@ export function AccountPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [sessionAttempt, setSessionAttempt] = useState(0);
   const [selection, setSelection] = useState(getSelectedWorkspace);
-  const [members, setMembers] = useState<WorkspaceMember[]>([]);
-  const [reload, setReload] = useState(0);
+  const [passwordLength, setPasswordLength] = useState(0);
+  const [caps, setCaps] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [notice, setNotice] = useState("");
   const chosen =
     account?.workspaces.find((workspace) => workspace.id === selection) ??
     account?.workspaces[0];
@@ -103,29 +76,19 @@ export function AccountPage() {
     return () => controller.abort();
   }, [sessionAttempt]);
 
-  useEffect(() => {
-    if (!chosen || !canManage) return;
-    const controller = new AbortController();
-    void loadMembers(chosen.id, controller.signal)
-      .then((results) => {
-        if (!controller.signal.aborted) setMembers(results);
-      })
-      .catch((cause: unknown) => {
-        if (!controller.signal.aborted) setError(normalizeApiError(cause));
-      });
-    return () => controller.abort();
-  }, [chosen, canManage, reload]);
-
   function setActive(id: string | null) {
     setError(null);
     selectWorkspace(id);
     setSelection(id);
-    setMembers([]);
+    setNotice("");
+    setCreateOpen(false);
     clearAnalysisSession?.();
   }
 
   async function request(action: () => Promise<void>) {
     setError(null);
+    if (pending) return;
+    setNotice("");
     setPending(true);
     try {
       await action();
@@ -148,6 +111,8 @@ export function AccountPage() {
       );
       form.reset();
       setActive(state.workspaces[0]?.id ?? null);
+      setPasswordLength(0);
+      setCaps(false);
       setShowPassword(false);
       setRegister(false);
       setAccount(state);
@@ -159,304 +124,344 @@ export function AccountPage() {
     const form = event.currentTarget;
     const name = String(new FormData(form).get("name"));
     void request(async () => {
-      const workspace = await addWorkspace(name);
+      const workspace = await addWorkspace(name.trim());
       setAccount(
         (state) =>
           state && { ...state, workspaces: [...state.workspaces, workspace] },
       );
       setActive(workspace.id);
+      setNotice(workspace.name + " is now active.");
       form.reset();
-    });
-  }
-
-  function handleMembership(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!chosen) return;
-    const form = event.currentTarget;
-    const values = new FormData(form);
-    void request(async () => {
-      await grantMembership(
-        chosen.id,
-        String(values.get("account")),
-        values.get("role") as GrantedRole,
-      );
-      form.reset();
-      setReload((count) => count + 1);
     });
   }
 
   const actionLabel = register ? "Create account" : "Sign in";
-  return (
-    <div className={account?.account_id ? "ac" : "ac ac-access"}>
-      <header className="aw-intro">
-        <div>
-          <p className="aw-kicker">Workspace access</p>
-          <h1>
-            Your <em>account.</em>
-          </h1>
-          <p className="aw-lede">
-            {account?.account_id
-              ? "View your account details and manage workspace access."
-              : "Access your saved analyses, switch workspaces and collaborate with your team."}
-          </p>
-          {account?.account_id && (
-            <Link to="/workspace" className="ac-primary">
-              Open workspace <ArrowRight size={17} />
-            </Link>
-          )}
+  if (!account?.account_id) {
+    return (
+      <div className="ac ac-access">
+        <div className="ac-entry ac-card">
+          <header className="ac-welcome">
+            <p className="aw-kicker">Workspace access</p>
+            <h1>
+              Your <em>account.</em>
+            </h1>
+            <p>
+              {register
+                ? "Create your first workspace to save reports and manage who can access them."
+                : "Sign in to see your saved reports and switch between workspaces."}
+            </p>
+            <img src={accountKey} width="900" height="500" alt="" />
+            {account && !account.require_auth && (
+              <Link to="/workspace" className="ac-text">
+                Continue as guest <ArrowUpRight size={16} />
+              </Link>
+            )}
+          </header>
+          <div className="ac-entry-form">
+            {!account &&
+              (error ? (
+                <ErrorAlert
+                  title="Couldn’t check your session"
+                  error={error}
+                  onRetry={() => {
+                    setError(null);
+                    setSessionAttempt((n) => n + 1);
+                  }}
+                />
+              ) : (
+                <LoadingState title="Checking your session" />
+              ))}
+            {account && (
+              <section className="ac-auth" aria-labelledby="access-title">
+                <div className="ac-lock">
+                  <LockKeyhole size={21} />
+                </div>
+                <h2 id="access-title">{actionLabel}</h2>
+                <form onSubmit={handleCredentials} aria-busy={pending}>
+                  <div>
+                    <label htmlFor="access-email">Email address</label>
+                    <div className="ac-field">
+                      <Mail size={18} aria-hidden="true" />
+                      <input
+                        id="access-email"
+                        name="email"
+                        disabled={pending}
+                        type="email"
+                        placeholder="you@example.com"
+                        maxLength={254}
+                        autoComplete="username"
+                        required
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label htmlFor="access-password">Password</label>
+                    <div className="ac-field">
+                      <LockKeyhole size={18} aria-hidden="true" />
+                      <input
+                        key={actionLabel}
+                        id="access-password"
+                        onChange={(e) =>
+                          setPasswordLength(e.target.value.length)
+                        }
+                        onKeyUp={(e) => setCaps(e.getModifierState("CapsLock"))}
+                        onBlur={() => setCaps(false)}
+                        name="password"
+                        disabled={pending}
+                        type={showPassword ? "text" : "password"}
+                        minLength={12}
+                        maxLength={256}
+                        placeholder={
+                          register ? "Create a password" : "Enter your password"
+                        }
+                        autoComplete={
+                          register ? "new-password" : "current-password"
+                        }
+                        aria-describedby={
+                          register ? "password-hint" : undefined
+                        }
+                        required
+                      />
+                      <button
+                        type="button"
+                        aria-label={
+                          showPassword ? "Hide password" : "Show password"
+                        }
+                        onClick={() => setShowPassword(!showPassword)}
+                      >
+                        {showPassword ? (
+                          <EyeOff size={18} />
+                        ) : (
+                          <Eye size={18} />
+                        )}
+                      </button>
+                    </div>
+                    {caps && (
+                      <p className="ac-note" role="status">
+                        Caps Lock is on.
+                      </p>
+                    )}
+                    {register && (
+                      <p
+                        id="password-hint"
+                        className={
+                          passwordLength >= 12 ? "ac-success" : "ac-note"
+                        }
+                      >
+                        {passwordLength >= 12 ? (
+                          <>
+                            <Check size={15} />
+                            Minimum length reached
+                          </>
+                        ) : (
+                          "Use at least 12 characters."
+                        )}
+                      </p>
+                    )}
+                  </div>
+                  {register && (
+                    <div>
+                      <label htmlFor="access-workspace">Workspace name</label>
+                      <div className="ac-field">
+                        <Layers size={18} aria-hidden="true" />
+                        <input
+                          id="access-workspace"
+                          name="workspace"
+                          disabled={pending}
+                          placeholder="My newsroom"
+                          minLength={2}
+                          maxLength={120}
+                          required
+                        />
+                      </div>
+                    </div>
+                  )}
+                  {error && (
+                    <ErrorAlert
+                      title={
+                        register
+                          ? "Couldn’t create account"
+                          : "Couldn’t sign in"
+                      }
+                      error={error}
+                    />
+                  )}
+                  <button
+                    type="submit"
+                    className="ac-primary"
+                    disabled={pending}
+                  >
+                    {pending
+                      ? register
+                        ? "Creating account…"
+                        : "Signing in…"
+                      : actionLabel}
+                    <ArrowRight size={18} aria-hidden="true" />
+                  </button>
+                </form>
+                {account.registration_enabled && (
+                  <div className="ac-switch">
+                    {register
+                      ? "Already have an account?"
+                      : "New to sentilliQ?"}
+                    <button
+                      type="button"
+                      disabled={pending}
+                      onClick={() => {
+                        setRegister(!register);
+                        setPasswordLength(0);
+                        setShowPassword(false);
+                        setError(null);
+                      }}
+                    >
+                      {register ? "Sign in" : "Create account"}
+                    </button>
+                  </div>
+                )}
+              </section>
+            )}
+          </div>
         </div>
-        <img src={accountKey} width="900" height="500" alt="" />
+      </div>
+    );
+  }
+  return (
+    <div className="ac">
+      <header className="ac-heading">
+        <div>
+          <p className="aw-kicker">Account</p>
+          <h1>
+            Profile &amp; <em>access.</em>
+          </h1>
+        </div>
+        {chosen && (
+          <Link to="/workspace" className="ac-primary">
+            Open workspace <ArrowUpRight size={17} />
+          </Link>
+        )}
       </header>
-      {!account &&
-        (error ? (
-          <ErrorAlert
-            title="Couldn’t check your session"
-            error={error}
-            onRetry={() => {
-              setError(null);
-              setSessionAttempt((n) => n + 1);
-            }}
-          />
-        ) : (
-          <LoadingState title="Checking your session" />
-        ))}
-      {account && !account.account_id && (
-        <section className="ac-card ac-auth" aria-labelledby="access-title">
-          <h2 id="access-title">{actionLabel}</h2>
-          <form onSubmit={handleCredentials} aria-busy={pending}>
-            <div>
-              <label htmlFor="access-email">Email address</label>
-              <div className="ac-field">
-                <Mail size={18} aria-hidden="true" />
-                <input
-                  id="access-email"
-                  name="email"
-                  type="email"
-                  placeholder="you@example.com"
-                  maxLength={254}
-                  autoComplete="username"
-                  required
-                />
-              </div>
-            </div>
-            <div>
-              <label htmlFor="access-password">Password</label>
-              <div className="ac-field">
-                <LockKeyhole size={18} aria-hidden="true" />
-                <input
-                  id="access-password"
-                  name="password"
-                  type={showPassword ? "text" : "password"}
-                  minLength={12}
-                  maxLength={256}
-                  placeholder={
-                    register ? "Create a password" : "Enter your password"
-                  }
-                  autoComplete={register ? "new-password" : "current-password"}
-                  aria-describedby={register ? "password-hint" : undefined}
-                  required
-                />
+      {error && <ErrorAlert error={error} className="mb-4" />}
+      <div className="ac-settings">
+        <AccountProfile
+          key={account.account_id}
+          email={account.email}
+          id={account.account_id}
+          pending={pending}
+          onSignOut={() =>
+            void request(async () => {
+              await signOut();
+              setActive(null);
+              setAccount({
+                ...account,
+                account_id: null,
+                email: null,
+                workspaces: [],
+              });
+            })
+          }
+        />
+        <div className="ac-panels">
+          <section
+            className="ac-card ac-workspaces"
+            aria-labelledby="ac-workspaces-title"
+          >
+            <header className="ac-card-heading">
+              <Layers size={21} />
+              <h2 id="ac-workspaces-title">Workspaces</h2>
+              <span className="ac-count">{account.workspaces.length}</span>
+              {chosen && (
                 <button
                   type="button"
-                  aria-label={showPassword ? "Hide password" : "Show password"}
-                  onClick={() => setShowPassword(!showPassword)}
+                  className="ac-text"
+                  disabled={pending}
+                  onClick={() => {
+                    setError(null);
+                    setCreateOpen(!createOpen);
+                  }}
+                  aria-expanded={createOpen}
+                  aria-controls="ac-add"
                 >
-                  {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                  {createOpen ? (
+                    "Cancel"
+                  ) : (
+                    <>
+                      <Plus size={16} />
+                      New workspace
+                    </>
+                  )}
                 </button>
-              </div>
-              {register && (
-                <p id="password-hint" className="ac-note">
-                  Use at least 12 characters.
-                </p>
+              )}
+            </header>
+            {chosen ? (
+              <>
+                <label htmlFor="ac-selected">Active workspace</label>
+                <div className="ac-select">
+                  <select
+                    id="ac-selected"
+                    value={chosen.id}
+                    disabled={pending}
+                    onChange={(event) => setActive(event.target.value)}
+                  >
+                    {account.workspaces.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.name} ({w.role})
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown size={18} />
+                </div>
+                <div className="ac-permission">
+                  <ShieldCheck size={18} />
+                  <p>{roleGuide[chosen.role]}</p>
+                </div>
+              </>
+            ) : (
+              <p className="ac-note">
+                Create your first workspace to get started.
+              </p>
+            )}
+            <div id="ac-add" hidden={!!chosen && !createOpen}>
+              {(!chosen || createOpen) && (
+                <form className="ac-new" onSubmit={handleWorkspace}>
+                  <label>
+                    New workspace name
+                    <input
+                      name="name"
+                      autoFocus={createOpen}
+                      disabled={pending}
+                      minLength={2}
+                      maxLength={120}
+                      required
+                      placeholder="Workspace name"
+                    />
+                  </label>
+                  <button
+                    type="submit"
+                    className="ac-primary"
+                    disabled={pending}
+                  >
+                    <Plus size={16} />
+                    Create workspace
+                  </button>
+                </form>
               )}
             </div>
-            {register && (
-              <div>
-                <label htmlFor="access-workspace">Workspace name</label>
-                <div className="ac-field">
-                  <Layers size={18} aria-hidden="true" />
-                  <input
-                    id="access-workspace"
-                    name="workspace"
-                    placeholder="My newsroom"
-                    minLength={2}
-                    maxLength={120}
-                    required
-                  />
-                </div>
-              </div>
+            {notice && (
+              <p className="ac-success" role="status">
+                {notice}
+              </p>
             )}
-            {error && (
-              <ErrorAlert
-                title={
-                  register ? "Couldn’t create account" : "Couldn’t sign in"
-                }
-                error={error}
-              />
-            )}
-            <button type="submit" className="ac-primary" disabled={pending}>
-              {pending
-                ? register
-                  ? "Creating account…"
-                  : "Signing in…"
-                : actionLabel}
-              <ArrowRight size={18} aria-hidden="true" />
-            </button>
-          </form>
-          {account.registration_enabled && (
-            <div className="ac-switch">
-              {register ? "Already have an account?" : "New to sentilliQ?"}
-              <button
-                type="button"
-                disabled={pending}
-                onClick={() => {
-                  setRegister(!register);
-                  setShowPassword(false);
-                  setError(null);
-                }}
-              >
-                {register ? "Sign in" : "Create account"}
-              </button>
-            </div>
-          )}
-        </section>
-      )}
-
-      {account?.account_id && (
-        <div className="ac-settings">
-          {error && <ErrorAlert error={error} className="ac-wide" />}
-          <section className="ac-card">
-            <h2>Profile</h2>
-            <div className="ac-profile">
-              <span className="ac-avatar" aria-hidden="true">
-                {account.email?.[0]}
-              </span>
-              <div>
-                <p className="ac-note">Signed in as</p>
-                {account.email}
-              </div>
-            </div>
-            <AccountId id={account.account_id} />
-            <button
-              type="button"
-              className="ac-secondary"
-              disabled={pending}
-              onClick={() =>
-                void request(async () => {
-                  await signOut();
-                  setActive(null);
-                  setAccount({
-                    ...account,
-                    account_id: null,
-                    email: null,
-                    workspaces: [],
-                  });
-                })
-              }
-            >
-              <LogOut size={16} />
-              Sign out
-            </button>
-          </section>
-          <section className="ac-card">
-            <h2>Workspaces</h2>
-            {chosen ? (
-              <label>
-                Active workspace
-                <select
-                  value={chosen.id}
-                  disabled={pending}
-                  onChange={(event) => setActive(event.target.value)}
-                >
-                  {account.workspaces.map((workspace) => (
-                    <option key={workspace.id} value={workspace.id}>
-                      {workspace.name} ({workspace.role})
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ) : (
-              <p>Create a workspace to get started.</p>
-            )}
-            <form onSubmit={handleWorkspace}>
-              <label>
-                New workspace name
-                <input
-                  name="name"
-                  placeholder="Workspace name"
-                  minLength={2}
-                  maxLength={120}
-                  required
-                />
-              </label>
-              <button type="submit" className="ac-primary" disabled={pending}>
-                <Plus size={17} />
-                Create workspace
-              </button>
-            </form>
           </section>
           {chosen && canManage && (
-            <section key={chosen.id} className="ac-card ac-wide ac-team">
-              <h2>Workspace members</h2>
-              <ul aria-label="Workspace members">
-                {members.map((member) => (
-                  <li key={member.account_id}>
-                    <span className="ac-avatar" aria-hidden="true">
-                      {member.email[0]}
-                    </span>
-                    <span className="ac-email">{member.email}</span>
-                    <span className="ac-role">{member.role}</span>
-                    {member.role !== "owner" &&
-                      (chosen.role === "owner" || member.role !== "admin") && (
-                        <button
-                          className="ac-remove"
-                          type="button"
-                          disabled={pending}
-                          aria-label={`Remove access for ${member.email}`}
-                          onClick={() =>
-                            void request(async () => {
-                              await revokeMembership(
-                                chosen.id,
-                                member.account_id,
-                              );
-                              setReload((count) => count + 1);
-                            })
-                          }
-                        >
-                          Remove access
-                        </button>
-                      )}
-                  </li>
-                ))}
-              </ul>
-              <form onSubmit={handleMembership}>
-                <label>
-                  Member account ID
-                  <input
-                    name="account"
-                    placeholder="Paste an account ID"
-                    required
-                  />
-                </label>
-                <label>
-                  Member role
-                  <select name="role" defaultValue="analyst">
-                    <option value="analyst">Analyst</option>
-                    <option value="viewer">Viewer</option>
-                    {chosen.role === "owner" && (
-                      <option value="admin">Admin</option>
-                    )}
-                  </select>
-                </label>
-                <button type="submit" className="ac-primary" disabled={pending}>
-                  <UsersRound size={17} />
-                  Save access
-                </button>
-              </form>
-            </section>
+            <WorkspaceMembers
+              key={chosen.id}
+              workspace={chosen}
+              pending={pending}
+              setPending={setPending}
+            />
           )}
         </div>
-      )}
+      </div>
     </div>
   );
 }

@@ -6,7 +6,7 @@ from typing import Any, Literal, Protocol
 
 import numpy as np
 
-from ai.base.fetch import stage_local_ntfs_model_dir
+from ai.base.fetch import resolve_verified_ntfs_model_dir, stage_local_ntfs_model_dir
 from ai.base.registry import ModelRegistry, RegistryEntry, sha256_file
 from ai.base.transformers_runtime import transformers_import_lock
 from ai.vision.config import VisionConfig
@@ -228,20 +228,31 @@ def load_vision_classifier(
 
     card = VisionModelCard.load(resolved_dir)
     weights_file = find_vision_weights_file(resolved_dir)
-    computed_sha: str | None = sha256_file(weights_file) if weights_file is not None else None
-
     target_sha = expected_sha256 or (
         registry_entry.weights_sha256 if registry_entry is not None else None
     )
-    if target_sha is not None:
-        if weights_file is None or computed_sha != target_sha:
+    computed_sha: str | None = None
+    if weights_file is not None:
+        if target_sha is not None:
+            load_dir, computed_sha = resolve_verified_ntfs_model_dir(
+                resolved_dir, weights_file, target_sha
+            )
+            if computed_sha != target_sha:
+                raise VisionIntegrityError(
+                    f"SHA-256 verification failed for vision model directory '{resolved_dir}'."
+                )
+        else:
+            computed_sha = sha256_file(weights_file)
+            load_dir = stage_local_ntfs_model_dir(resolved_dir, computed_sha)
+    else:
+        if target_sha is not None:
             raise VisionIntegrityError(
                 f"SHA-256 verification failed for vision model directory '{resolved_dir}'."
             )
+        load_dir = stage_local_ntfs_model_dir(resolved_dir, None)
 
     import torch
 
-    load_dir = stage_local_ntfs_model_dir(resolved_dir, computed_sha)
     resolved_device = _resolve_device(device, torch)
 
     if card.architecture == "hf_vit":

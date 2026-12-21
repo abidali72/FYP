@@ -7,7 +7,7 @@ from typing import Any, Protocol
 
 import numpy as np
 
-from ai.base.fetch import stage_local_ntfs_model_dir
+from ai.base.fetch import resolve_verified_ntfs_model_dir, stage_local_ntfs_model_dir
 from ai.base.registry import ModelRegistry, RegistryEntry, sha256_file
 from ai.vision.config import VisionConfig
 from ai.vision.models.errors import VisionIntegrityError, VisionModelUnavailableError
@@ -39,14 +39,20 @@ def _prepare_verified_onnx(
     if not resolved.is_file():
         raise VisionModelUnavailableError(f"{label} ONNX file not found: '{resolved}'.")
 
-    computed_sha = sha256_file(resolved)
     target_sha = expected_sha256 or (
         registry_entry.weights_sha256 if registry_entry is not None else None
     )
-    if target_sha is not None and computed_sha != target_sha:
-        raise VisionIntegrityError(
-            f"SHA-256 verification failed for {label} ONNX file '{resolved}'."
+    if target_sha is not None:
+        staged_dir, computed_sha = resolve_verified_ntfs_model_dir(
+            resolved.parent, resolved, target_sha
         )
+        if computed_sha != target_sha:
+            raise VisionIntegrityError(
+                f"SHA-256 verification failed for {label} ONNX file '{resolved}'."
+            )
+    else:
+        computed_sha = sha256_file(resolved)
+        staged_dir = stage_local_ntfs_model_dir(resolved.parent, computed_sha)
 
     meta_path = resolved.parent / "face_detector_meta.json"
     if meta_path.is_file():
@@ -59,12 +65,19 @@ def _prepare_verified_onnx(
                 raise VisionModelUnavailableError(
                     f"{label} companion weights file not found: '{companion}'."
                 )
-            if ext_sha and sha256_file(companion) != ext_sha:
+            verify_companion = companion
+            staged_companion = staged_dir / ext_file
+            if (
+                staged_dir != resolved.parent
+                and staged_companion.is_file()
+                and staged_companion.stat().st_size == companion.stat().st_size
+            ):
+                verify_companion = staged_companion
+            if ext_sha and sha256_file(verify_companion) != ext_sha:
                 raise VisionIntegrityError(
                     f"SHA-256 verification failed for {label} companion weights '{companion}'."
                 )
 
-    staged_dir = stage_local_ntfs_model_dir(resolved.parent, computed_sha)
     staged_onnx = staged_dir / resolved.name
     load_onnx = staged_onnx if staged_onnx.is_file() else resolved
     return resolved, load_onnx, computed_sha

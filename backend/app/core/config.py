@@ -149,6 +149,7 @@ class Settings(BaseSettings):
     enable_bert_sentence_embeddings: bool = True
     sentence_embedding_model_id: str = "sentence-transformers/all-MiniLM-L6-v2"
     enable_urdu_translation: bool = True
+    enable_urdu_ocr: bool = True
     urdu_translation_model_id: str = "Helsinki-NLP/opus-mt-ur-en"
     verification_cache_ttl_seconds: int = Field(default=600, ge=0, le=86400)
     verification_cache_max_entries: int = Field(default=256, ge=0, le=4096)

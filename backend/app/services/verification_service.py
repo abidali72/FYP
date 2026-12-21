@@ -772,6 +772,7 @@ class EvidenceVerificationService:
         *,
         claim_text: str,
         exclude_url: str | None = None,
+        broad_query: str | None = None,
     ) -> NewsVerificationSourceResult:
         exclude_norm = _normalize_compare_url(exclude_url)
         try:
@@ -1288,6 +1289,7 @@ class EvidenceVerificationService:
         *,
         claim_text: str,
         exclude_url: str | None = None,
+        broad_query: str | None = None,
     ) -> NewsVerificationSourceResult:
         if not news_query:
             return NewsVerificationSourceResult(
@@ -1339,11 +1341,22 @@ class EvidenceVerificationService:
             except Exception:
                 return None
 
+        def _fetch_broad_rss() -> NewsVerificationSourceResult | None:
+            if not broad_query:
+                return None
+            try:
+                return self._query_google_news_rss(
+                    broad_query, claim_text=claim_text, exclude_norm=exclude_norm
+                )
+            except Exception:
+                return None
+
         # Query open news providers concurrently and exit early once usable results arrive.
         news_started = time.perf_counter()
         news_budget = min(self._timeout_seconds, 3.2) if self._client_factory is None else 10.0
         news_deadline = news_started + news_budget
         rss_res: NewsVerificationSourceResult | None = None
+        broad_res: NewsVerificationSourceResult | None = None
         bing_res = NewsVerificationSourceResult(
             status="error",
             status_reason="Bing News RSS lookup timed out.",
@@ -1351,7 +1364,7 @@ class EvidenceVerificationService:
             query=news_query,
         )
         gdelt_res: NewsVerificationSourceResult | None = None
-        pool = ThreadPoolExecutor(max_workers=3)
+        pool = ThreadPoolExecutor(max_workers=4 if broad_query else 3)
         try:
             f_google = pool.submit(_fetch_google_rss)
             f_bing = pool.submit(
@@ -1361,7 +1374,10 @@ class EvidenceVerificationService:
                 exclude_norm=exclude_norm,
             )
             f_gdelt = pool.submit(_fetch_gdelt_safe)
-            pending_news: set[Future[object]] = {f_google, f_bing, f_gdelt}  # type: ignore[assignment]
+            f_broad = pool.submit(_fetch_broad_rss) if broad_query else None
+            pending_news: set[Future[object]] = {  # type: ignore[assignment]
+                f for f in (f_google, f_bing, f_gdelt, f_broad) if f is not None
+            }
             done_news: set[Future[object]] = set()
             while pending_news:
                 rem = news_deadline - time.perf_counter()
@@ -1376,7 +1392,8 @@ class EvidenceVerificationService:
                 if not step_done:
                     break
                 if self._client_factory is None:
-                    if f_google in done_news:
+                    broad_settled = f_broad is None or f_broad in done_news
+                    if f_google in done_news and broad_settled:
                         g_out = f_google.result()
                         if g_out.status == "error" and "DTD/ENTITY" in (g_out.status_reason or ""):
                             break
@@ -1386,7 +1403,7 @@ class EvidenceVerificationService:
                         ):
                             break
                     elapsed_news = time.perf_counter() - news_started
-                    if elapsed_news >= 1.6:
+                    if elapsed_news >= 1.6 and broad_settled:
                         fast_direct = 0
                         if f_bing in done_news:
                             fast_direct += len(f_bing.result().articles)
@@ -1403,6 +1420,8 @@ class EvidenceVerificationService:
                     provider="google_news_rss",
                     query=news_query,
                 )
+            if f_broad is not None and f_broad in done_news:
+                broad_res = f_broad.result()
             if f_bing in done_news:
                 bing_res = f_bing.result()
             if f_gdelt in done_news:
@@ -1418,7 +1437,7 @@ class EvidenceVerificationService:
                     urlparse(article.url).hostname not in {None, "news.google.com"}
                     for article in rss_res.articles
                 )
-                if has_direct_urls:
+                if has_direct_urls and broad_res is None:
                     return rss_res
 
         # Multi-source direct-URL retrieval: Bing RSS + GDELT (+ optional fact-check)
@@ -1454,6 +1473,7 @@ class EvidenceVerificationService:
 
         _append_articles(bing_res)
         _append_articles(gdelt_res)
+        _append_articles(broad_res)
 
         if (
             len(combined) < (2 if self._low_memory else 5)
@@ -1707,6 +1727,91 @@ class EvidenceVerificationService:
             verify_text, title=verify_title, entities=entities
         )
         lead_claim = claim_queries[0] if claim_queries else (verify_title or news_query)
+        broad_news_query: str | None = None
+        if self._client_factory is None and any(ch.isdigit() for ch in news_query):
+            _skip_broad = {
+                "percent",
+                "pct",
+                "cent",
+                "cut",
+                "set",
+                "hit",
+                "won",
+                "lost",
+                "kept",
+                "held",
+                "left",
+                "rose",
+                "fell",
+                "made",
+                "paid",
+                "said",
+                "says",
+                "today",
+                "yesterday",
+                "tomorrow",
+                "late",
+                "early",
+                "evening",
+                "morning",
+                "night",
+                "new",
+                "bps",
+                "million",
+                "billion",
+                "thousand",
+            }
+            broad_toks: list[str] = []
+            seen_broad: set[str] = set()
+            for ent in entities or ():
+                for part in re.findall(r"[A-Za-z]{3,}", ent.text):
+                    pl = part.lower()
+                    if pl not in seen_broad and pl not in {"the", "and", "for", "with", "from"}:
+                        seen_broad.add(pl)
+                        broad_toks.append(part)
+                    if len(broad_toks) >= 4:
+                        break
+                if len(broad_toks) >= 4:
+                    break
+            for part in re.findall(r"[A-Za-z]{3,}", lead_claim):
+                pl = part.lower()
+                if (
+                    pl in seen_broad
+                    or pl in _skip_broad
+                    or pl
+                    in {
+                        "the",
+                        "and",
+                        "for",
+                        "its",
+                        "his",
+                        "her",
+                        "their",
+                        "with",
+                        "from",
+                        "into",
+                        "over",
+                        "after",
+                        "before",
+                        "that",
+                        "this",
+                        "have",
+                        "has",
+                        "had",
+                        "was",
+                        "were",
+                        "are",
+                    }
+                    or (part[0].islower() and re.fullmatch(r"[a-z]{4,}(?:ed|ing)", pl))
+                ):
+                    continue
+                seen_broad.add(pl)
+                broad_toks.append(part)
+                if len(broad_toks) >= 6:
+                    break
+            candidate_broad = " ".join(broad_toks).strip()
+            if len(broad_toks) >= 3 and candidate_broad.lower() != news_query.lower():
+                broad_news_query = candidate_broad[:160]
 
         lookup_budget = (
             min(4.5, max(3.0, effective_timeout * 0.30))
@@ -1721,12 +1826,21 @@ class EvidenceVerificationService:
         try:
             cb_future = pool.submit(self._run_claimbuster, verify_text)
             fc_future = pool.submit(self._run_fact_check, claim_queries)
-            news_future = pool.submit(
-                self._run_news,
-                news_query,
-                claim_text=lead_claim,
-                exclude_url=source_url,
-            )
+            if broad_news_query is not None:
+                news_future = pool.submit(
+                    self._run_news,
+                    news_query,
+                    claim_text=lead_claim,
+                    exclude_url=source_url,
+                    broad_query=broad_news_query,
+                )
+            else:
+                news_future = pool.submit(
+                    self._run_news,
+                    news_query,
+                    claim_text=lead_claim,
+                    exclude_url=source_url,
+                )
             wiki_future = (
                 pool.submit(self._run_wikipedia, wiki_queries)
                 if self._enable_wikipedia_rag

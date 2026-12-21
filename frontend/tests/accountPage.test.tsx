@@ -28,7 +28,7 @@ const member: account.AccountSession = {
 
 function openAccount(state: account.AccountSession) {
   vi.spyOn(account, "loadAccount").mockResolvedValue(state);
-  render(
+  return render(
     <MemoryRouter>
       <AccountPage />
     </MemoryRouter>,
@@ -128,5 +128,128 @@ describe("AccountPage", () => {
     await waitFor(() =>
       expect(screen.getByLabelText("Email address")).toBeInTheDocument(),
     );
+  });
+
+  it("respects guest access settings and clears the password on a form switch", async () => {
+    const view = openAccount({ ...visitor, require_auth: true });
+    const password = await screen.findByLabelText("Password");
+    expect(
+      screen.queryByRole("link", { name: "Continue as guest" }),
+    ).toBeNull();
+    fireEvent.change(password, { target: { value: "sample passphrase" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create account" }));
+    expect(screen.getByLabelText("Password")).toHaveValue("");
+    fireEvent.change(screen.getByLabelText("Password"), {
+      target: { value: "sample passphrase" },
+    });
+    expect(screen.getByText(/Minimum length reached/)).toBeInTheDocument();
+    view.unmount();
+    openAccount(visitor);
+    expect(
+      await screen.findByRole("link", { name: "Continue as guest" }),
+    ).toHaveAttribute("href", "/workspace");
+  });
+
+  it("saves profile preferences per account and resets them on request", async () => {
+    const viewer = { ...member, workspaces: [member.workspaces[2]] };
+    const first = openAccount(viewer);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Edit profile" }),
+    );
+    fireEvent.change(screen.getByLabelText("Display name"), {
+      target: { value: "City Reporter" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Teal" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(
+      screen.getByText("Profile saved in this browser."),
+    ).toBeInTheDocument();
+    first.unmount();
+    const other = openAccount({ ...viewer, account_id: "another" });
+    expect(
+      await screen.findByRole("heading", { name: "Profile" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("City Reporter")).toBeNull();
+    other.unmount();
+    openAccount(viewer);
+    expect(
+      await screen.findByRole("heading", { name: "City Reporter" }),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Edit profile" }));
+    expect(screen.getByRole("button", { name: "Teal" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Reset local profile" }),
+    );
+    expect(
+      screen.getByRole("heading", { name: "Profile" }),
+    ).toBeInTheDocument();
+    expect(localStorage.getItem("sentilliq.profile.abc")).toBeNull();
+  });
+
+  it("retries a failed member list without losing workspace selection", async () => {
+    vi.spyOn(account, "loadMembers")
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue([]);
+    openAccount(member);
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    expect(
+      await screen.findByText("No members to display."),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("Active workspace")).toHaveValue("desk");
+  });
+
+  it("creates and selects a workspace without losing the signed-in profile", async () => {
+    const create = vi
+      .spyOn(account, "addWorkspace")
+      .mockResolvedValue({ id: "new", name: "Sports", role: "owner" });
+    vi.spyOn(account, "loadMembers").mockResolvedValue([]);
+    openAccount({ ...member, workspaces: [] });
+    fireEvent.change(await screen.findByLabelText("New workspace name"), {
+      target: { value: " Sports " },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create workspace" }));
+    expect(await screen.findByLabelText("Active workspace")).toHaveValue("new");
+    expect(create).toHaveBeenCalledWith("Sports");
+    expect(getSelectedWorkspace()).toBe("new");
+    expect(screen.getByText("journalist@example.org")).toBeInTheDocument();
+  });
+
+  it("edits a role and waits for confirmation before revoking workspace access", async () => {
+    const colleague = {
+      account_id: "other",
+      email: "editor@example.org",
+      role: "analyst" as const,
+    };
+    vi.spyOn(account, "loadMembers").mockResolvedValue([colleague]);
+    const update = vi
+      .spyOn(account, "grantMembership")
+      .mockResolvedValue({ ...colleague, role: "viewer" });
+    const remove = vi
+      .spyOn(account, "revokeMembership")
+      .mockResolvedValue(undefined);
+    openAccount(member);
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Change role for editor/ }),
+    );
+    expect(screen.getByLabelText("Member account ID")).toHaveValue("other");
+    fireEvent.change(screen.getByLabelText("Member role"), {
+      target: { value: "viewer" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save access" }));
+    expect(await screen.findByText(/Saved viewer access/)).toBeInTheDocument();
+    expect(update).toHaveBeenCalledWith("desk", "other", "viewer");
+    const trash = screen.getByRole("button", {
+      name: /Remove access for editor/,
+    });
+    fireEvent.click(trash);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(remove).not.toHaveBeenCalled();
+    fireEvent.click(trash);
+    fireEvent.click(screen.getByRole("button", { name: "Confirm removal" }));
+    await waitFor(() => expect(screen.queryByText(colleague.email)).toBeNull());
+    expect(remove).toHaveBeenCalledWith("desk", "other");
   });
 });

@@ -104,6 +104,28 @@ def _is_flat_graphic(rgb_array: np.ndarray) -> bool:
     return bool(np.partition(counts, -2)[-2:].sum() >= 0.96 * palette.size)
 
 
+def _is_ui_screen_recording_frame(rgb_array: np.ndarray) -> bool:
+    """Detect flat-graphic slides or multi-color UI screen-recording frames."""
+    if _is_flat_graphic(rgb_array):
+        return True
+    h, w = rgb_array.shape[:2]
+    if min(h, w) < 256:
+        return False
+    step = max(1, min(h, w) // 128)
+    sub = rgb_array[::step, ::step]
+    pixels = sub.astype(np.uint16) >> 4
+    palette = (pixels[..., 0] << 8) | (pixels[..., 1] << 4) | pixels[..., 2]
+    counts = np.bincount(palette.ravel(), minlength=4096)
+    top8_frac = float(np.partition(counts, -8)[-8:].sum() / max(1, palette.size))
+    if top8_frac < 0.80:
+        return False
+    gray = sub.mean(axis=2)
+    dx = np.abs(np.diff(gray, axis=1))
+    dy = np.abs(np.diff(gray, axis=0))
+    zero_grad_frac = float(((dx <= 0.5).mean() + (dy <= 0.5).mean()) / 2.0)
+    return zero_grad_frac >= 0.55
+
+
 class VisionService:
     """Complete Computer Vision forensics service implementing VisionServiceProtocol."""
 
@@ -383,6 +405,20 @@ class VisionService:
             manip_pred = ManipulationPrediction(status=ModuleStatus.UNAVAILABLE_MODEL)
         elif not is_video and _is_flat_graphic(frames[0].rgb_array):
             warnings.append("Whole-image photo forensics skipped for a flat graphic.")
+            manip_pred = ManipulationPrediction(status=ModuleStatus.MISSING_RESULTS)
+        elif (
+            is_video
+            and all(
+                _is_ui_screen_recording_frame(frame.rgb_array)
+                and min(frame.width, frame.height) >= 256
+                for frame in frames
+            )
+            and any(float(frame.rgb_array.std()) >= 2.0 for frame in frames)
+        ):
+            warnings.append(
+                "Whole-image photo forensics skipped for flat graphic or "
+                "UI screen-recording video frames."
+            )
             manip_pred = ManipulationPrediction(status=ModuleStatus.MISSING_RESULTS)
         else:
             try:

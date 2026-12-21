@@ -1,0 +1,15 @@
+{
+  "model_id": "electra-small-credibility-commercial-v5-1",
+  "split": "valid",
+  "samples": 1606,
+  "best_temperature": 1.32,
+  "nll_before": 0.50104,
+  "nll_after": 0.490234,
+  "ece_before": 0.055213,
+  "ece_after": 0.031291,
+  "selective_coverage_before_0_50": 0.67746,
+  "selective_accuracy_before_0_50": 0.839154,
+  "selective_coverage_after_0_50": 0.575342,
+  "selective_accuracy_after_0_50": 0.859307,
+  "calibrated_at": "2026-12-19T15:22:41.177618+00:00"
+}

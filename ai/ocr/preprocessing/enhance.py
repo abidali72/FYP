@@ -76,11 +76,12 @@ def _estimate_glyph_height_and_roi(
 
     orig_h, orig_w = int(rgb_array.shape[0]), int(rgb_array.shape[1])
     med = float(np.median(gray))
-    diff = np.abs(gray.astype(np.float32) - med)
-    fg_delta = float(np.percentile(diff, 99.85))
+    diff_u8 = np.abs(gray.astype(np.int16) - int(round(med))).astype(np.uint8)
+    counts = np.bincount(diff_u8.ravel(), minlength=256)
+    fg_delta = float(np.searchsorted(np.cumsum(counts), 0.9985 * diff_u8.size, side="left"))
 
     thresh = max(8.0, min(18.0, fg_delta * 0.25))
-    fg_mask = (diff >= thresh).astype(np.uint8)
+    fg_mask = (diff_u8 >= thresh).astype(np.uint8)
     ys, xs = np.where(fg_mask > 0)
 
     glyph_h = 32.0
@@ -134,29 +135,48 @@ def _apply_contrast_stretch_or_clahe(work: np.ndarray, *, clip_limit: float = 2.
     return _apply_lab_clahe(work, clip_limit=clip_limit)
 
 
-def _estimate_and_deskew(work: np.ndarray, *, scale: float) -> tuple[np.ndarray, float]:
-    """Correct modest horizontal tilt (0.8..15 deg) via dilated text-line linear fits."""
+def _estimate_deskew_angle(work: np.ndarray, *, scale: float = 1.0) -> float:
+    """Estimate modest horizontal text tilt (-15..+15 deg) via dilated line-component fits."""
     import cv2
 
     gray = cv2.cvtColor(work, cv2.COLOR_RGB2GRAY)
-    med = float(np.median(gray))
-    diff = np.abs(gray.astype(np.float32) - med)
-    fg_delta = float(np.percentile(diff, 99.85))
-    if fg_delta < 12.0:
-        return work, 0.0
+    gh, gw = int(gray.shape[0]), int(gray.shape[1])
+    longest = max(gh, gw)
+    eff_scale = scale
+    if longest > 640:
+        down = 640.0 / float(longest)
+        gray = cv2.resize(
+            gray,
+            (max(1, int(round(gw * down))), max(1, int(round(gh * down)))),
+            interpolation=cv2.INTER_AREA,
+        )
+        eff_scale = scale * down
 
-    mask = (diff >= max(14.0, fg_delta * 0.28)).astype(np.uint8) * 255
-    dil_w = max(12, int(round(18.0 * max(1.0, scale))))
+    med = float(np.median(gray))
+    diff_u8 = np.abs(gray.astype(np.int16) - int(round(med))).astype(np.uint8)
+    counts = np.bincount(diff_u8.ravel(), minlength=256)
+    fg_delta = float(np.searchsorted(np.cumsum(counts), 0.9985 * diff_u8.size, side="left"))
+    if fg_delta < 12.0:
+        return 0.0
+
+    mask = (diff_u8 >= max(14.0, fg_delta * 0.28)).astype(np.uint8) * 255
+    dil_w = max(12, int(round(18.0 * max(1.0, eff_scale))))
     dil = cv2.dilate(mask, cv2.getStructuringElement(cv2.MORPH_RECT, (dil_w, 3)))
     num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(dil)
 
-    min_comp_w = max(32, int(round(40.0 * max(1.0, scale))))
-    min_span_x = max(24.0, 30.0 * max(1.0, scale))
+    min_comp_w = max(20, int(round(32.0 * min(1.0, eff_scale))))
+    min_span_x = max(16.0, 24.0 * min(1.0, eff_scale))
     slopes: list[float] = []
     for idx in range(1, num_labels):
-        if stats[idx, cv2.CC_STAT_WIDTH] < min_comp_w:
+        cw = int(stats[idx, cv2.CC_STAT_WIDTH])
+        if cw < min_comp_w:
             continue
-        ly, lx = np.where((labels == idx) & (mask > 0))
+        cx0 = int(stats[idx, cv2.CC_STAT_LEFT])
+        cy0 = int(stats[idx, cv2.CC_STAT_TOP])
+        ch = int(stats[idx, cv2.CC_STAT_HEIGHT])
+        sub_labels = labels[cy0 : cy0 + ch, cx0 : cx0 + cw]
+        sub_mask = mask[cy0 : cy0 + ch, cx0 : cx0 + cw]
+        ly, lx = np.where((sub_labels == idx) & (sub_mask > 0))
         if len(lx) >= 20 and float(lx.max() - lx.min()) > min_span_x:
             slope, _ = np.polyfit(lx, ly, 1)
             deg = float(np.degrees(np.arctan(slope)))
@@ -164,9 +184,17 @@ def _estimate_and_deskew(work: np.ndarray, *, scale: float) -> tuple[np.ndarray,
                 slopes.append(deg)
 
     if not slopes:
-        return work, 0.0
+        return 0.0
 
     angle = float(np.median(slopes))
+    return round(angle, 4) if abs(angle) >= 0.8 else 0.0
+
+
+def _estimate_and_deskew(work: np.ndarray, *, scale: float) -> tuple[np.ndarray, float]:
+    """Correct modest horizontal tilt (0.8..15 deg) via dilated text-line linear fits."""
+    import cv2
+
+    angle = _estimate_deskew_angle(work, scale=scale)
     if abs(angle) < 0.8:
         return work, 0.0
 
@@ -180,7 +208,7 @@ def _estimate_and_deskew(work: np.ndarray, *, scale: float) -> tuple[np.ndarray,
         flags=cv2.INTER_CUBIC,
         borderValue=border_col,
     )
-    return rotated, round(angle, 4)
+    return rotated, angle
 
 
 def preprocess_frame_for_ocr(
@@ -189,6 +217,7 @@ def preprocess_frame_for_ocr(
     input_type: InputType = InputType.IMAGE,
     config: OCRConfig | None = None,
     contrast_recovery: bool = False,
+    skip_deskew: bool = False,
 ) -> PreprocessedFrame:
     """Inspect image quality, rescale safely, and enhance glyphs for EasyOCR."""
     import cv2
@@ -217,56 +246,100 @@ def preprocess_frame_for_ocr(
     warnings: list[str] = []
     longest = max(orig_h, orig_w)
     roi_longest = max(roi_h, roi_w)
+    effective_max_canvas = (
+        cfg.video_max_canvas_edge if input_type == InputType.VIDEO else cfg.max_canvas_edge
+    )
     scale = 1.0
-    if longest > cfg.max_canvas_edge and roi_longest > cfg.max_canvas_edge:
-        scale = cfg.max_canvas_edge / float(roi_longest)
+    if longest > effective_max_canvas and roi_longest > effective_max_canvas:
+        scale = effective_max_canvas / float(roi_longest)
     else:
         if longest < cfg.min_upscale_edge:
             scale = min(
                 2.0,
                 cfg.min_upscale_edge / float(max(1, longest)),
-                cfg.max_canvas_edge / float(max(1, roi_longest)),
+                effective_max_canvas / float(max(1, roi_longest)),
             )
-        if glyph_h < 22.0 and roi_longest < cfg.max_canvas_edge:
-            cap = 2.45 if contrast_recovery else 2.2
-            target = 2.4 if contrast_recovery else 22.0 / max(4.0, glyph_h)
+        if glyph_h < 22.0 and roi_longest < effective_max_canvas:
+            if contrast_recovery:
+                cap = 2.45
+                target = 24.0 / max(4.0, glyph_h)
+            else:
+                cap = 2.2
+                target = 22.0 / max(4.0, glyph_h)
             glyph_scale = min(cap, max(2.0, target))
             scale = max(scale, glyph_scale)
-        scale = min(scale, cfg.max_canvas_edge / float(max(1, roi_longest)))
+        scale = min(scale, effective_max_canvas / float(max(1, roi_longest)))
 
     work = roi
     if input_type == InputType.SCREENSHOT and is_dark_mode:
         work = (255 - work).astype(np.uint8)
 
-    if input_type == InputType.MEME:
-        work = cv2.bilateralFilter(work, d=5, sigmaColor=40, sigmaSpace=40)
-    elif (
-        not is_blurry
-        and not contrast_recovery
-        and not (input_type == InputType.SCREENSHOT and is_dark_mode)
-    ):
-        work = cv2.bilateralFilter(work, d=3, sigmaColor=18, sigmaSpace=18)
+    deskew_angle = (
+        0.0 if skip_deskew or roi_w < 40 or roi_h < 12 else _estimate_deskew_angle(work, scale=1.0)
+    )
 
-    if abs(scale - 1.0) > 1e-3:
+    apply_meme_filter = input_type == InputType.MEME
+    apply_light_filter = (
+        not apply_meme_filter
+        and not is_blurry
+        and not contrast_recovery
+        and abs(deskew_angle) < 0.8
+        and not (input_type == InputType.SCREENSHOT and is_dark_mode)
+    )
+
+    # Filter before upscaling small glyphs, or after downscaling oversized images.
+    if scale >= 1.0:
+        if apply_meme_filter:
+            work = cv2.bilateralFilter(work, d=5, sigmaColor=40, sigmaSpace=40)
+        elif apply_light_filter:
+            work = cv2.bilateralFilter(work, d=3, sigmaColor=18, sigmaSpace=18)
+
+    # Combine scaling and deskew into one affine pass so thin strokes avoid double resampling.
+    if abs(deskew_angle) >= 0.8:
+        new_w = max(1, int(round(roi_w * scale)))
+        new_h = max(1, int(round(roi_h * scale)))
+        interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_CUBIC
+        border_col = tuple(int(c) for c in np.median(work, axis=(0, 1)))
+        rot = cv2.getRotationMatrix2D((roi_w / 2.0, roi_h / 2.0), deskew_angle, scale)
+        rot[0, 2] += (new_w - roi_w) / 2.0
+        rot[1, 2] += (new_h - roi_h) / 2.0
+        work = cv2.warpAffine(
+            work,
+            rot,
+            (new_w, new_h),
+            flags=interp,
+            borderValue=border_col,
+        )
+    elif abs(scale - 1.0) > 1e-3:
         new_w = max(1, int(round(roi_w * scale)))
         new_h = max(1, int(round(roi_h * scale)))
         interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_CUBIC
         work = cv2.resize(work, (new_w, new_h), interpolation=interp)
+
+    if scale < 1.0:
+        if apply_meme_filter:
+            work = cv2.bilateralFilter(work, d=5, sigmaColor=40, sigmaSpace=40)
+        elif apply_light_filter:
+            work = cv2.bilateralFilter(work, d=3, sigmaColor=18, sigmaSpace=18)
 
     proc_h, proc_w = int(work.shape[0]), int(work.shape[1])
     scale_x = proc_w / float(roi_w)
     scale_y = proc_h / float(roi_h)
 
     if contrast_recovery:
-        work = _apply_contrast_stretch_or_clahe(work, clip_limit=2.0)
         if is_blurry:
-            work = _apply_unsharp_mask(work, amount=1.55, sigma_x=1.5)
+            work = _apply_lab_clahe(work, clip_limit=2.2)
+            work = _apply_unsharp_mask(work, amount=1.60, sigma_x=1.5)
+        elif not skip_deskew:
+            work = _apply_contrast_stretch_or_clahe(work, clip_limit=2.0)
     elif input_type == InputType.SCREENSHOT:
         if is_low_contrast or fg_delta < 120.0:
             work = _apply_lab_clahe(work, clip_limit=1.8)
     elif input_type == InputType.MEME:
         work = _apply_lab_clahe(work, clip_limit=2.4)
-    elif is_blurry or is_low_contrast or fg_delta < 120.0:
+    elif is_blurry:
+        work = _apply_lab_clahe(work, clip_limit=1.6)
+    elif is_low_contrast or fg_delta < 120.0:
         work = _apply_lab_clahe(work, clip_limit=1.6)
 
     if is_low_contrast:
@@ -275,10 +348,8 @@ def preprocess_frame_for_ocr(
         if not contrast_recovery:
             work = _apply_unsharp_mask(work, amount=1.45, sigma_x=1.4)
         warnings.append("low_image_sharpness")
-
-    deskew_angle = 0.0
-    if proc_w >= 80 and proc_h >= 24:
-        work, deskew_angle = _estimate_and_deskew(work, scale=scale_x)
+    elif abs(deskew_angle) >= 0.8 and not skip_deskew:
+        work = cv2.GaussianBlur(work, (3, 3), 0.45)
 
     metrics = ImageQualityMetrics(
         width=orig_w,

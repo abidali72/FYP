@@ -41,15 +41,7 @@
 .aw-account,
 .aw-intro,
 .aw-kicker,
-.aw-tabs button,
-.aw-meta,
-.aw-counts,
-.aw-paste,
-.aw-example,
-.aw-options,
-.aw-actions,
-.aw-privacy summary,
-.aw-privacy summary span {
+.aw-tabs button {
   display: flex;
   align-items: center;
 }
@@ -249,8 +241,7 @@
   transform: rotate(-4deg);
   margin-right: 1%;
 }
-.aw-tabs,
-.aw-form {
+.aw-tabs {
   background: rgb(var(--bg-surface));
   border: 1px solid rgb(var(--border-subtle));
 }
@@ -289,69 +280,12 @@
   background: currentColor;
   border-radius: 4px 4px 0 0;
 }
-.aw-form {
-  border-radius: 0 0 22px 22px;
-  border-top: 0;
-  box-shadow:
-    0 14px 36px -18px rgb(20 29 63 / 0.13),
-    0 3px 5px -3px rgb(20 29 63 / 0.035);
-  padding: 28px 32px 22px;
-}
-.aw-editor {
-  position: relative;
-}
-.aw-editor textarea {
-  display: block;
-  font-size: 18px;
-  width: 100%;
-  height: clamp(152px, 20vh, 245px);
-  min-height: 132px;
-  background: transparent;
-  line-height: 1.65;
-  resize: vertical;
-  letter-spacing: -0.01em;
-  caret-color: var(--aw-blue);
-  padding: 4px 0;
-}
-.aw-editor textarea:placeholder-shown {
-  padding-right: 105px;
-}
-.aw-editor textarea::placeholder {
-  color: rgb(var(--text-muted));
-  opacity: 1;
-}
-.aw-editor textarea:focus-visible {
-  outline: none;
-}
-.aw-editor:has(textarea:focus-visible)::before {
-  content: "";
-  position: absolute;
-  top: 5px;
-  left: -13px;
-  width: 3px;
-  height: 28px;
-  background: var(--aw-blue);
-  border-radius: 2px;
-}
 .aw-report {
   scroll-margin-top: 24px;
   overflow-wrap: anywhere;
 }
 .aw-claim {
   padding-block: 12px;
-}
-.aw-claim > p {
-  margin-top: 18px;
-  font:
-    450 clamp(28px, 3vw, 42px) / 1.18 "SQ News",
-    Georgia,
-    serif;
-  letter-spacing: -0.035em;
-}
-.aw-claim .aw-long-claim {
-  font-size: 22px;
-  line-height: 1.45;
-  letter-spacing: -0.01em;
 }
 .aw-report h2:not(.aw-kicker) {
   font-size: 18px;
@@ -363,20 +297,9 @@
   line-height: 1.4;
 }
 .aw-report p.text-xs,
-.aw-report .text-xs p,
-.aw-report li[id^="evidence-"] a {
+.aw-report .text-xs p {
   font-size: 14px;
   line-height: 1.6;
-}
-.aw-report li[id^="evidence-"] {
-  padding: 16px;
-  border-radius: 14px;
-}
-.aw-report li[id^="evidence-"] > div:first-child > div:first-child {
-  flex-basis: min(100%, 280px);
-}
-.aw-report li[id^="evidence-"] > div:first-child > div:last-child {
-  max-width: 100%;
 }
 .aw-report div.bg-surface.border {
   border-radius: 18px;
@@ -407,130 +330,6 @@
 .aw-report:focus {
   outline: none;
 }
-.aw-paste {
-  position: absolute;
-  right: 0;
-  top: 0;
-  border-radius: 10px;
-  gap: 7px;
-  font-size: 14px;
-  font-weight: 550;
-  color: rgb(var(--text-secondary));
-  padding: 8px 14px;
-  border: 1px solid rgb(var(--border-subtle));
-}
-.aw-paste:hover {
-  color: var(--aw-blue);
-  background: var(--aw-tint);
-}
-.aw-meta {
-  justify-content: space-between;
-  gap: 10px;
-  margin-top: 10px;
-  flex-wrap: wrap;
-  min-height: 38px;
-}
-.aw-counts {
-  font-size: 13px;
-  color: rgb(var(--text-muted));
-  gap: 9px;
-  font-variant-numeric: tabular-nums;
-}
-.aw-example {
-  color: var(--aw-blue);
-  font-weight: 600;
-  gap: 7px;
-  font-size: 14px;
-  padding: 8px 12px;
-  background: var(--aw-tint);
-  border-radius: 9px;
-}
-.aw-example:hover {
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-.aw-hint {
-  color: rgb(var(--text-secondary));
-  font-size: 14px;
-}
-.aw-actions {
-  gap: 14px;
-  border-top: 1px solid rgb(var(--border-subtle));
-  padding-top: 20px;
-}
-.aw-actions .aw-options {
-  gap: 9px;
-  margin-right: auto;
-  color: rgb(var(--text-secondary));
-  font-weight: 550;
-  font-size: 15px;
-  min-height: 44px;
-}
-.aw-options:hover,
-.aw-options[aria-expanded="true"] {
-  color: var(--aw-blue);
-}
-.aw-actions > button:not(.aw-options) {
-  height: 48px;
-  border-radius: 30px;
-  font-size: 15px;
-}
-.aw-form button[type="submit"] {
-  background: #224af4;
-  color: white;
-  padding: 0 23px;
-  font-size: 15px;
-  font-weight: 600;
-  gap: 14px;
-  height: 48px;
-  border-radius: 30px;
-}
-.aw-form button[type="submit"]:hover {
-  background: #1538ce;
-}
-.aw-settings {
-  background: rgb(var(--bg-canvas));
-  border-radius: 12px;
-  padding: 20px;
-}
-.aw-settings label {
-  font-size: 14px;
-}
-.aw-settings input[type="text"] {
-  background: rgb(var(--bg-surface));
-  height: 42px;
-}
-.aw-privacy {
-  font-size: 13px;
-  color: rgb(var(--text-muted));
-  line-height: 1.65;
-  margin: 18px auto 0;
-  max-width: 680px;
-}
-.aw-privacy summary {
-  list-style: none;
-  cursor: pointer;
-  gap: 7px;
-  justify-content: center;
-  width: fit-content;
-  margin: auto;
-  min-height: 38px;
-}
-.aw-privacy summary::-webkit-details-marker {
-  display: none;
-}
-.aw-privacy summary span {
-  gap: 3px;
-  font-weight: 550;
-  color: rgb(var(--text-secondary));
-}
-.aw-privacy summary:hover span {
-  color: var(--aw-blue);
-}
-.aw-privacy p {
-  margin-top: 6px;
-  text-align: center;
-}
 @media (min-width: 981px) and (max-height: 810px) {
   .aw-main {
     padding-block: 32px 16px;
@@ -547,12 +346,6 @@
   }
   .aw-tabs button {
     min-height: 58px;
-  }
-  .aw-editor textarea {
-    height: clamp(132px, 19vh, 152px);
-  }
-  .aw-privacy {
-    margin-top: 12px;
   }
 }
 @media (max-width: 1150px) {
@@ -624,9 +417,6 @@
   .aw-intro {
     margin-inline: 0;
   }
-  .aw-form {
-    padding: 22px 24px 18px;
-  }
 }
 @media (max-width: 680px) {
   .aw-brand {
@@ -697,72 +487,6 @@
   .aw-tabs svg {
     width: 17px;
   }
-  .aw-form {
-    border-radius: 0 0 17px 17px;
-    padding: 18px 16px 14px;
-  }
-  .aw-editor textarea {
-    font-size: 16px;
-    height: 174px;
-    line-height: 1.55;
-  }
-  .aw-editor textarea:placeholder-shown {
-    padding-right: 84px;
-  }
-  .aw-paste {
-    padding: 7px 9px;
-    font-size: 13px;
-    gap: 5px;
-  }
-  .aw-meta {
-    gap: 6px;
-  }
-  .aw-counts {
-    gap: 5px;
-    font-size: 11px;
-  }
-  .aw-example {
-    font-size: 12px;
-    padding: 8px;
-    gap: 5px;
-  }
-  .aw-example svg {
-    width: 14px;
-  }
-  .aw-hint {
-    font-size: 13px;
-  }
-  .aw-actions {
-    gap: 5px;
-    padding-top: 14px;
-  }
-  .aw-actions .aw-options {
-    gap: 6px;
-    font-size: 14px;
-  }
-  .aw-actions > button:not(.aw-options) {
-    height: 44px;
-    padding: 0 10px;
-    font-size: 14px;
-    gap: 7px;
-  }
-  .aw-form button[type="submit"] {
-    padding: 0 16px;
-  }
-  .aw-form {
-    overflow-wrap: anywhere;
-  }
-  .aw-settings {
-    padding: 14px;
-  }
-  .aw-privacy {
-    margin-top: 12px;
-    font-size: 12px;
-  }
-  .aw-privacy summary {
-    gap: 5px;
-    flex-wrap: wrap;
-  }
 }
 @media (max-width: 450px) {
   .aw-intro h1 {
@@ -778,14 +502,6 @@
     min-height: 66px;
     font-size: 13px;
   }
-  .aw-meta {
-    flex-direction: column;
-    align-items: flex-start;
-  }
-  .aw-counts {
-    align-self: flex-end;
-    font-size: 12px;
-  }
 }
 @media (max-width: 370px) {
   .aw-utilities .aw-account {
@@ -793,29 +509,5 @@
   }
   #workspace-links .aw-mobile-account {
     display: flex;
-  }
-  .aw-actions .aw-options svg:last-child {
-    display: none;
-  }
-  .aw-actions > button:not(.aw-options) {
-    padding: 0 7px;
-    font-size: 13px;
-  }
-  .aw-form button[type="submit"] {
-    padding: 0 11px;
-  }
-  .aw-actions {
-    gap: 2px;
-  }
-  .aw-form {
-    padding-inline: 12px;
-  }
-  .aw-privacy summary {
-    font-size: 11px;
-  }
-}
-@media (max-width: 340px) {
-  .aw-form button[type="submit"] svg:not(.animate-spin) {
-    display: none;
   }
 }

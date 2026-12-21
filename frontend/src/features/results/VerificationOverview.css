@@ -1,0 +1,240 @@
+.verify-panel {
+  container-type: inline-size;
+  border: 1px solid rgb(var(--border-subtle));
+  border-radius: 18px;
+  background: rgb(var(--bg-surface));
+  color: rgb(var(--text-primary));
+  overflow-wrap: anywhere;
+  --pad: clamp(16px, 3.3cqi, 32px);
+}
+.verify-panel [data-tone="positive"] {
+  --tone: #047857;
+}
+.verify-panel [data-tone="negative"] {
+  --tone: #be123c;
+}
+.verify-panel [data-tone="mixed"] {
+  --tone: #b45309;
+}
+.verify-panel [data-tone="neutral"] {
+  --tone: rgb(var(--text-muted));
+}
+.verify-panel [data-tone="reference"] {
+  --tone: rgb(var(--accent));
+}
+.dark .verify-panel [data-tone="positive"] {
+  --tone: #34d399;
+}
+.dark .verify-panel [data-tone="negative"] {
+  --tone: #fb7185;
+}
+.dark .verify-panel [data-tone="mixed"] {
+  --tone: #fbbf24;
+}
+.verify-top,
+.verify-signals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 24px;
+  align-items: center;
+  padding: var(--pad);
+}
+.verify-finding {
+  display: flex;
+  flex: 1.35 1 320px;
+  gap: 16px;
+  min-width: 0;
+}
+.verify-symbol {
+  display: grid;
+  place-items: center;
+  height: 56px;
+  flex: 0 0 56px;
+  border-radius: 50%;
+  color: var(--tone);
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.verify-kicker-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.verify-answer-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--tone);
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 28%, transparent);
+}
+.verify-kicker {
+  font-size: 11px;
+  line-height: 1.5;
+  text-transform: uppercase;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: rgb(var(--text-muted));
+}
+.verify-finding h3 {
+  font:
+    500 clamp(28px, 4.2cqi, 40px)/1.08 "SQ News",
+    Newsreader,
+    Georgia,
+    serif;
+  letter-spacing: -0.035em;
+  margin: 6px 0 10px;
+  color: var(--tone);
+}
+.verify-reason {
+  font-size: 15px;
+  line-height: 1.55;
+  color: rgb(var(--text-secondary));
+}
+.verify-limited {
+  font-size: 13px;
+  margin-top: 6px;
+  color: rgb(var(--text-muted));
+}
+.verify-breakdown {
+  flex: 1 1 250px;
+}
+.verify-track {
+  display: flex;
+  gap: 3px;
+  border-radius: 6px;
+  overflow: hidden;
+  height: 10px;
+  margin: 12px 0;
+}
+.verify-track span {
+  background: var(--tone);
+  border-radius: 3px;
+}
+.verify-breakdown li {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 14px;
+  line-height: 1.85;
+  font-variant-numeric: tabular-nums;
+}
+.verify-breakdown li::before {
+  content: "";
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+  background: var(--tone);
+}
+.verify-breakdown strong {
+  margin-left: auto;
+}
+.verify-percent {
+  font-size: 13px;
+  color: rgb(var(--text-muted));
+  min-width: 4ch;
+  text-align: right;
+}
+.verify-signals {
+  padding-block: 16px;
+  border-top: 1px solid rgb(var(--border-subtle));
+  background: rgb(var(--bg-elevated) / 0.35);
+  font-size: 14px;
+  border-radius: 0 0 18px 18px;
+  gap: 16px 32px;
+}
+.verify-signals > div {
+  flex: 1 1 260px;
+}
+.verify-signals p {
+  margin-top: 4px;
+  color: rgb(var(--text-secondary));
+  font-size: 13px;
+  line-height: 1.55;
+}
+.verify-risk,
+.verify-media {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.verify-risk .verify-track {
+  flex: 1;
+  max-width: 200px;
+  height: 6px;
+  margin: 0;
+  background: rgb(var(--border-subtle));
+}
+.verify-risk b {
+  color: var(--tone);
+  text-transform: capitalize;
+}
+.verify-media svg {
+  flex-shrink: 0;
+}
+.verify-section,
+.report-fold {
+  border-top: 1px solid rgb(var(--border-subtle));
+  padding: 16px var(--pad);
+  font-size: 14px;
+}
+.verify-section summary,
+.report-fold > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.verify-section summary::marker,
+.report-fold > summary::marker {
+  color: rgb(var(--text-muted));
+}
+.verify-section[open] > summary,
+.report-fold[open] > summary {
+  margin-bottom: 16px;
+}
+.verify-section li:target {
+  outline: 2px solid rgb(var(--accent));
+  outline-offset: 3px;
+}
+.verify-section a {
+  color: rgb(var(--accent));
+}
+.verify-section a:hover {
+  text-decoration: underline;
+}
+.verify-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: flex-end;
+  padding-block: 10px;
+}
+.report-fold {
+  padding: 16px 20px;
+  border: 1px solid rgb(var(--border-subtle));
+  border-radius: 14px;
+  background: rgb(var(--bg-surface));
+  overflow-wrap: anywhere;
+}
+@container (max-width: 460px) {
+  .verify-symbol {
+    height: 38px;
+    flex-basis: 38px;
+  }
+  .verify-symbol svg {
+    width: 22px;
+  }
+  .verify-finding {
+    gap: 10px;
+  }
+  .verify-top {
+    gap: 18px;
+  }
+  .verify-actions {
+    justify-content: flex-start;
+  }
+}

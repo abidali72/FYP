@@ -1,6 +1,7 @@
 """Central multimodal backend orchestrator connecting Vision, OCR, NLP, Geo, and Fusion."""
 
 import asyncio
+import inspect
 import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -597,11 +598,16 @@ class AnalysisOrchestrator:
                 artifact_output_dir=artifact_dir,
                 artifact_url_prefix=f"/media/ela/{analysis_id}",
             )
+            ocr_kwargs: dict[str, object] = {
+                "input_type": input_type,
+                "declared_mime_type": declared_mime,
+            }
+            if "deadline" in inspect.signature(self._ocr.extract).parameters:
+                ocr_kwargs["deadline"] = stage_deadline - 2.0
             ocr_future = pool.submit(
                 self._ocr.extract,
                 staged_path,
-                input_type=input_type,
-                declared_mime_type=declared_mime,
+                **ocr_kwargs,  # type: ignore[arg-type]
             )
             try:
                 vision_res = _await_future(
@@ -1109,24 +1115,32 @@ class AnalysisOrchestrator:
             )
 
         forwarded_ocr = select_forwardable_ocr_text(ocr_res)
+        nlp_user_text, caption_was_urdu = self._translate_for_nlp_if_urdu(cleaned_caption)
+        nlp_ocr_text, ocr_was_urdu = self._translate_for_nlp_if_urdu(forwarded_ocr)
         _raise_if_cancelled(cancel_event)
         nlp_res = _run_with_timeout(
-            lambda: self._nlp.analyze(user_text=cleaned_caption, ocr_text=forwarded_ocr),
+            lambda: self._nlp.analyze(user_text=nlp_user_text, ocr_text=nlp_ocr_text),
             timeout_seconds=mod_timeout,
             on_failure=_fallback_nlp,
         )
+        if (caption_was_urdu or ocr_was_urdu) and (
+            "translated_urdu_input_for_nlp" not in nlp_res.warnings
+        ):
+            nlp_res = nlp_res.model_copy(
+                update={"warnings": [*nlp_res.warnings, "translated_urdu_input_for_nlp"]}
+            )
         _raise_if_cancelled(cancel_event)
         ocr_in_nlp = bool(forwarded_ocr and nlp_res.status in _PREDICTIVE_STATUSES)
         exif_gps = vision_res.exif.gps if (vision_res.exif and vision_res.exif.gps) else None
         passed_entities = nlp_res.entities if nlp_res.sub_models else None
-        combined_text = " ".join(p for p in (cleaned_caption, forwarded_ocr) if p).strip() or None
+        combined_text = " ".join(p for p in (nlp_user_text, nlp_ocr_text) if p).strip() or None
         remaining_budget = max(
             1.0, started + self._settings.image_analysis_timeout_seconds - time.perf_counter() - 2.0
         )
         geo_res, verification_res = self._run_geo_and_verification(
             entities=passed_entities,
-            geo_user_text=cleaned_caption,
-            geo_ocr_text=forwarded_ocr,
+            geo_user_text=nlp_user_text,
+            geo_ocr_text=nlp_ocr_text,
             exif_gps=exif_gps,
             verify_text=combined_text,
             skip_cache=skip_cache,
@@ -1389,12 +1403,17 @@ class AnalysisOrchestrator:
                 artifact_output_dir=frames_dir,
                 artifact_url_prefix=frames_url_prefix,
             )
+            vid_ocr_kwargs: dict[str, object] = {
+                "input_type": InputType.VIDEO,
+                "declared_mime_type": declared_mime,
+                "shared_frames": bundle.frames,
+            }
+            if "deadline" in inspect.signature(self._ocr.extract).parameters:
+                vid_ocr_kwargs["deadline"] = stage_deadline - 2.0
             ocr_future = pool.submit(
                 self._ocr.extract,
                 staged_path,
-                input_type=InputType.VIDEO,
-                declared_mime_type=declared_mime,
-                shared_frames=bundle.frames,
+                **vid_ocr_kwargs,  # type: ignore[arg-type]
             )
             audio_future = pool.submit(
                 transcribe_video_audio,
@@ -1444,23 +1463,31 @@ class AnalysisOrchestrator:
                 },
             )
         media_text = " ".join(p for p in (forwarded_ocr, transcript) if p).strip() or None
+        nlp_user_text, caption_was_urdu = self._translate_for_nlp_if_urdu(cleaned_caption)
+        nlp_media_text, media_was_urdu = self._translate_for_nlp_if_urdu(media_text)
         _raise_if_cancelled(cancel_event)
         nlp_res = _run_with_timeout(
-            lambda: self._nlp.analyze(user_text=cleaned_caption, ocr_text=media_text),
+            lambda: self._nlp.analyze(user_text=nlp_user_text, ocr_text=nlp_media_text),
             timeout_seconds=mod_timeout,
             on_failure=_fallback_nlp,
         )
+        if (caption_was_urdu or media_was_urdu) and (
+            "translated_urdu_input_for_nlp" not in nlp_res.warnings
+        ):
+            nlp_res = nlp_res.model_copy(
+                update={"warnings": [*nlp_res.warnings, "translated_urdu_input_for_nlp"]}
+            )
         _raise_if_cancelled(cancel_event)
         ocr_in_nlp = bool(forwarded_ocr and nlp_res.status in _PREDICTIVE_STATUSES)
         passed_entities = nlp_res.entities if nlp_res.sub_models else None
-        combined_text = " ".join(p for p in (cleaned_caption, media_text) if p).strip() or None
+        combined_text = " ".join(p for p in (nlp_user_text, nlp_media_text) if p).strip() or None
         remaining_budget = max(
             1.0, started + self._settings.video_analysis_timeout_seconds - time.perf_counter() - 2.0
         )
         geo_res, verification_res = self._run_geo_and_verification(
             entities=passed_entities,
-            geo_user_text=cleaned_caption,
-            geo_ocr_text=media_text,
+            geo_user_text=nlp_user_text,
+            geo_ocr_text=nlp_media_text,
             exif_gps=None,
             verify_text=combined_text,
             skip_cache=skip_cache,
@@ -1861,13 +1888,16 @@ class AnalysisOrchestrator:
         nlp_input_text, was_urdu_translated = self._translate_for_nlp_if_urdu(
             fetched.extracted_text
         )
+        nlp_ocr_text, ocr_was_urdu = self._translate_for_nlp_if_urdu(forwarded_ocr)
         req_deadline = started + self._settings.url_analysis_timeout_seconds
         nlp_res = _run_with_timeout(
-            lambda: self._nlp.analyze(user_text=nlp_input_text, ocr_text=forwarded_ocr),
+            lambda: self._nlp.analyze(user_text=nlp_input_text, ocr_text=nlp_ocr_text),
             timeout_seconds=min(mod_timeout, 25.0),
             on_failure=_fallback_nlp,
         )
-        if was_urdu_translated and "translated_urdu_input_for_nlp" not in nlp_res.warnings:
+        if (was_urdu_translated or ocr_was_urdu) and (
+            "translated_urdu_input_for_nlp" not in nlp_res.warnings
+        ):
             nlp_res = nlp_res.model_copy(
                 update={"warnings": [*nlp_res.warnings, "translated_urdu_input_for_nlp"]}
             )
@@ -1879,7 +1909,7 @@ class AnalysisOrchestrator:
         geo_res, verification_res = self._run_geo_and_verification(
             entities=passed_entities,
             geo_user_text=nlp_input_text,
-            geo_ocr_text=forwarded_ocr,
+            geo_ocr_text=nlp_ocr_text,
             exif_gps=exif_gps,
             verify_text=nlp_input_text if was_urdu_translated else fetched.extracted_text,
             verify_title=fetched.page_title,

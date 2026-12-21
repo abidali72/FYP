@@ -42,8 +42,9 @@ class OCRConfig(ContractBaseModel):
     model_storage_dir: Path | None = None
     download_enabled: bool = False
     languages: tuple[str, ...] = ("en",)
+    auto_detect_urdu: bool = True
     gpu: bool = False
-    quantize: bool = True
+    quantize: bool = False
     decoder: Literal["greedy", "beamsearch", "wordbeamsearch"] = "greedy"
 
     max_image_bytes: int = Field(default=MAX_IMAGE_SIZE_BYTES, gt=0)
@@ -55,11 +56,15 @@ class OCRConfig(ContractBaseModel):
     max_video_duration_seconds: float = Field(default=float(MAX_VIDEO_DURATION_SECONDS), gt=0.0)
     video_sample_fps: float = Field(default=float(VIDEO_SAMPLE_FPS), gt=0.0)
     max_video_keyframes: int = Field(default=MAX_VIDEO_KEYFRAMES, ge=1, le=MAX_VIDEO_KEYFRAMES)
+    max_video_ocr_frames: int = Field(default=4, ge=1, le=MAX_VIDEO_KEYFRAMES)
+    video_frame_diff_threshold: float = Field(default=4.0, ge=0.0, le=255.0)
+    urdu_fallback_max_video_frames: int = Field(default=3, ge=1, le=MAX_VIDEO_KEYFRAMES)
     max_total_grabs: int = Field(default=20_000, ge=1)
     ffprobe_timeout_seconds: int = Field(default=10, ge=1, le=60)
 
     min_upscale_edge: int = Field(default=640, ge=64, le=2048)
-    max_canvas_edge: int = Field(default=2048, ge=256, le=4096)
+    max_canvas_edge: int = Field(default=1280, ge=256, le=4096)
+    video_max_canvas_edge: int = Field(default=1024, ge=256, le=4096)
     low_sharpness_threshold: float = Field(default=35.0, ge=0.0)
     low_contrast_threshold: float = Field(default=22.0, ge=0.0)
     dark_mode_luminance_threshold: float = Field(default=85.0, ge=0.0, le=255.0)

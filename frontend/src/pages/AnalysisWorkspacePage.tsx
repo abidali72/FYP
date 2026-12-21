@@ -1,28 +1,40 @@
-import { FileText, Film, Image as ImageIcon, Link2 } from "lucide-react";
+import {
+  FileText,
+  Film,
+  Image as ImageIcon,
+  Link2,
+  History,
+  ArrowUpRight,
+} from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { ImageAnalysisFeature } from "../features/image-analysis/ImageAnalysisFeature";
 import { TextAnalysisFeature } from "../features/text-analysis/TextAnalysisFeature";
 import { UrlAnalysisFeature } from "../features/url-analysis/UrlAnalysisFeature";
 import { VideoAnalysisFeature } from "../features/video-analysis/VideoAnalysisFeature";
-import typewriter from "../assets/analysis-typewriter.webp";
+import "./AnalysisWorkspacePage.css";
 
 const MODES = [
-  { id: "text", label: "Text", icon: FileText, Feature: TextAnalysisFeature },
-  { id: "url", label: "URL", icon: Link2, Feature: UrlAnalysisFeature },
+  { id: "text", label: "Text", icon: FileText },
+  { id: "url", label: "URL", icon: Link2 },
   {
     id: "image",
     label: "Image",
     icon: ImageIcon,
-    Feature: ImageAnalysisFeature,
   },
-  { id: "video", label: "Video", icon: Film, Feature: VideoAnalysisFeature },
+  { id: "video", label: "Video", icon: Film },
 ] as const;
 
 type AnalysisMode = (typeof MODES)[number]["id"];
 
 export function AnalysisWorkspacePage() {
   const [params, setParams] = useSearchParams();
+  const draft = useLocation().state?.workspaceDraft;
+  const [url, setUrl] = useState((): string =>
+    draft?.mode === "url" && typeof draft.content === "string"
+      ? draft.content
+      : "",
+  );
   const activeIndex = Math.max(
     0,
     MODES.findIndex(({ id }) => id === params.get("mode")),
@@ -73,22 +85,21 @@ export function AnalysisWorkspacePage() {
   }
 
   return (
-    <div>
-      <div className="aw-intro">
+    <div className="analyze-page">
+      <header className="analysis-heading">
         <div>
           <p className="aw-kicker">Verification workspace</p>
           <h1>
             Analyze <em>content.</em>
           </h1>
-          <p className="aw-lede">
-            Check a claim, explore an article, or look for signs of altered
-            media.
-          </p>
         </div>
-        <img src={typewriter} alt="" width="900" height="450" />
-      </div>
+        <Link to="/history">
+          <History size={17} aria-hidden="true" /> History{" "}
+          <ArrowUpRight size={15} aria-hidden="true" />
+        </Link>
+      </header>
 
-      <div role="tablist" aria-label="Analysis type" className="aw-tabs">
+      <div role="tablist" aria-label="Analysis type" className="analysis-tabs">
         {MODES.map(({ id, label, icon: Icon }, index) => {
           const selected = id === activeMode;
           return (
@@ -113,7 +124,7 @@ export function AnalysisWorkspacePage() {
         })}
       </div>
 
-      {MODES.map(({ id, Feature }) => (
+      {MODES.map(({ id }) => (
         <section
           key={id}
           role="tabpanel"
@@ -121,7 +132,31 @@ export function AnalysisWorkspacePage() {
           aria-labelledby={"analysis-tab-" + id}
           hidden={id !== activeMode}
         >
-          {(id === activeMode || openedModes.has(id)) && <Feature />}
+          {(id === activeMode || openedModes.has(id)) &&
+            (id === "text" ? (
+              <TextAnalysisFeature
+                initialDraft={
+                  draft?.mode === "text" && typeof draft.content === "string"
+                    ? draft.content
+                    : undefined
+                }
+                onUseUrl={
+                  url.trim()
+                    ? undefined
+                    : (value) => {
+                        setUrl(value);
+                        selectMode("url");
+                        tabRefs.current[1]?.focus();
+                      }
+                }
+              />
+            ) : id === "url" ? (
+              <UrlAnalysisFeature url={url} onChange={setUrl} />
+            ) : id === "image" ? (
+              <ImageAnalysisFeature />
+            ) : (
+              <VideoAnalysisFeature />
+            ))}
         </section>
       ))}
     </div>

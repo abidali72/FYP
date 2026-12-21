@@ -1,0 +1,124 @@
+{
+  "model_id": "electra-small-credibility-commercial-v5-1",
+  "version": "5.1.0",
+  "task": "credibility",
+  "split": "test",
+  "samples": 2560,
+  "samples_sha256": "1193ece4754b492701acb3fb97034c6916670bc22ff7ed0d5ef129dd6a75e3fc",
+  "label_polarity": {
+    "reliable": "reliable",
+    "fake": "fake"
+  },
+  "weights_sha256": "a887dfb59cb41eefa99353b0dc8fe6e867e6abcdfe22e6a9650a37933e6095fd",
+  "temperature": 1.32,
+  "calibrated": true,
+  "threshold": 0.5,
+  "evaluated_at": "2026-12-19T15:23:16.886060+00:00",
+  "raw_metrics": {
+    "total": 2560,
+    "accuracy": 0.741797,
+    "macro_f1": 0.733602,
+    "weighted_f1": 0.742837,
+    "per_class": {
+      "reliable": {
+        "precision": 0.668819,
+        "recall": 0.70594,
+        "f1": 0.686878,
+        "support": 1027
+      },
+      "fake": {
+        "precision": 0.795393,
+        "recall": 0.765819,
+        "f1": 0.780326,
+        "support": 1533
+      }
+    },
+    "confusion_matrix": [
+      [
+        725,
+        302
+      ],
+      [
+        359,
+        1174
+      ]
+    ]
+  },
+  "ece": 0.041152,
+  "brier_score": 0.33396,
+  "nll": 0.498179,
+  "polarity_metrics": {
+    "total": 2560,
+    "accuracy": 0.741797,
+    "macro_f1": 0.733602,
+    "weighted_f1": 0.742837,
+    "per_class": {
+      "reliable": {
+        "precision": 0.668819,
+        "recall": 0.70594,
+        "f1": 0.686878,
+        "support": 1027
+      },
+      "fake": {
+        "precision": 0.795393,
+        "recall": 0.765819,
+        "f1": 0.780326,
+        "support": 1533
+      }
+    },
+    "confusion_matrix": [
+      [
+        725,
+        302
+      ],
+      [
+        359,
+        1174
+      ]
+    ]
+  },
+  "roc_auc_fake": 0.826176,
+  "verdict_distribution": {
+    "potentially_reliable": 567,
+    "uncertain": 1067,
+    "potentially_fake": 926
+  },
+  "selective": {
+    "threshold": 0.5,
+    "total": 2560,
+    "accepted": 1493,
+    "rejected": 1067,
+    "coverage": 0.583203,
+    "selective_accuracy": 0.860013
+  },
+  "length_gated_selective": {
+    "threshold": 0.5,
+    "total": 2560,
+    "accepted": 584,
+    "rejected": 1976,
+    "coverage": 0.228125,
+    "selective_accuracy": 0.840753
+  },
+  "length_slices": {
+    "<15": {
+      "count": 1319,
+      "accuracy": 0.783169,
+      "macro_f1": 0.782673
+    },
+    "15-30": {
+      "count": 1083,
+      "accuracy": 0.695291,
+      "macro_f1": 0.662192
+    },
+    "31-60": {
+      "count": 157,
+      "accuracy": 0.713376,
+      "macro_f1": 0.68646
+    },
+    ">60": {
+      "count": 1,
+      "accuracy": 1.0,
+      "macro_f1": 0.5
+    }
+  }
+}

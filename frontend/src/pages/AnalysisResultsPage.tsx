@@ -27,6 +27,11 @@ import {
   type NormalizedApiError,
 } from "../utils";
 
+function openSection(id: string) {
+  const section = document.getElementById(id);
+  if (section instanceof HTMLDetailsElement) section.open = true;
+}
+
 export function AnalysisResultsPage() {
   const { analysisId } = useParams<{ analysisId?: string }>();
   const navigate = useNavigate();
@@ -276,17 +281,20 @@ export function AnalysisResultsPage() {
   const showSample = !loading && !error && !report;
   return (
     <div className="rp-page">
-      <div className="aw-intro">
+      <div className={report ? "aw-intro rp-compact" : "aw-intro"}>
         <div>
-          <p className="aw-kicker">Verification report</p>
-          <h1>
-            Analysis <em>results.</em>
-          </h1>
-          <p className="aw-lede">
-            {showSample
-              ? "No saved reports yet. Explore the sample below or run an analysis to see your own results."
-              : "Review the assessment, compare sources and see how each check contributed to your result."}
-          </p>
+          <div>
+            <p className="aw-kicker">Verification report</p>
+            <h1>
+              Analysis <em>results.</em>
+            </h1>
+            {showSample && (
+              <p className="aw-lede">
+                No saved reports yet. Explore the sample below or run an
+                analysis to see your own results.
+              </p>
+            )}
+          </div>
           <div className="rp-actions">
             <Link to="/analyze">
               <span>New analysis</span>
@@ -298,7 +306,7 @@ export function AnalysisResultsPage() {
             </Link>
           </div>
         </div>
-        <img src={clipboard} width="900" height="500" alt="" />
+        {!report && <img src={clipboard} width="900" height="500" alt="" />}
       </div>
       {(pickerOptions.length > 0 || report) && (
         <div className="rp-tools">
@@ -380,17 +388,22 @@ export function AnalysisResultsPage() {
               <ClipboardList size={16} />
               Assessment
             </a>
-            {(report.results.verification || report.results.url_extraction) && (
-              <a href="#report-evidence">
-                <Files size={16} />
-                Evidence
-              </a>
-            )}
-            <a href="#report-modules">
+            {report.status !== "failed" &&
+              (report.results.verification ||
+                report.results.url_extraction) && (
+                <a href="#report-evidence">
+                  <Files size={16} />
+                  Evidence
+                </a>
+              )}
+            <a
+              href="#report-modules"
+              onClick={() => openSection("report-modules")}
+            >
               <Layers size={16} />
               Modules
             </a>
-            <a href="#report-notes">
+            <a href="#report-notes" onClick={() => openSection("report-notes")}>
               <NotebookText size={16} />
               Notes
             </a>

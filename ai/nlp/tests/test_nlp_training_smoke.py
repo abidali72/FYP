@@ -544,3 +544,318 @@ def test_commercial_media_bias_train_calibrate_evaluate_and_register_smoke(
     )
     assert entry.commercial_use_approved is True
     assert ModelRegistry.load(reg_path).get("nlp_media_bias") is not None
+
+
+def test_prepare_commercial_v5_dataset_repairs_quotes_and_prevents_leakage(
+    tmp_path: Path,
+) -> None:
+    """v5 builder cleans CSV quotes, drops conflicts, balances valid, and blocks all leakage."""
+    from ai.nlp.datasets.schema import TextExample
+    from ai.nlp.training.config import load_training_config
+    from ai.nlp.training.prepare_commercial_v5_dataset import (
+        build_commercial_v5_dataset,
+        clean_csv_quote_artifacts,
+    )
+
+    assert (
+        clean_csv_quote_artifacts('"Dr. Martin Luther King ""spoke against ""the proposal."')
+        == 'Dr. Martin Luther King "spoke against "the proposal.'
+    )
+    assert (
+        clean_csv_quote_artifacts('"In 2019, ""Dog the Bounty Hunter,"" died by accident.')
+        == 'In 2019, "Dog the Bounty Hunter," died by accident.'
+    )
+    assert (
+        clean_csv_quote_artifacts('"The policy ""will cut costs according to records.')
+        == 'The policy "will cut costs according to records.'
+    )
+    assert clean_csv_quote_artifacts('"A clean quoted statement."') == "A clean quoted statement."
+    assert (
+        clean_csv_quote_artifacts('Officials said "the bridge passed inspection."')
+        == 'Officials said "the bridge passed inspection."'
+    )
+
+    liar2 = {
+        "train": [
+            TextExample(
+                text="Congress approved the bipartisan infrastructure bill with wide support.",
+                label="reliable",
+                source_dataset="liar2",
+                example_id="l1",
+                split="train",
+            ),
+            TextExample(
+                text="Taxes tripled overnight for every single household across America.",
+                label="fake",
+                source_dataset="liar2",
+                example_id="l2",
+                split="train",
+            ),
+            TextExample(
+                text="Shared test claim that must never leak into training data.",
+                label="fake",
+                source_dataset="liar2",
+                example_id="l_leak",
+                split="train",
+            ),
+            TextExample(
+                text="Conflicting claim appears with opposite labels inside training.",
+                label="fake",
+                source_dataset="liar2",
+                example_id="l_conf",
+                split="train",
+            ),
+        ],
+        "valid": [
+            TextExample(
+                text="Federal audit confirms reserve balances increased during quarter.",
+                label="reliable",
+                source_dataset="liar2",
+                example_id="lv1",
+                split="valid",
+            ),
+            TextExample(
+                text="Secret agency confiscated all residential solar panels last Friday.",
+                label="fake",
+                source_dataset="liar2",
+                example_id="lv2",
+                split="valid",
+            ),
+            TextExample(
+                text="Extra fake valid claim showing source imbalance in raw valid.",
+                label="fake",
+                source_dataset="liar2",
+                example_id="lv3",
+                split="valid",
+            ),
+        ],
+        "test": [
+            TextExample(
+                text="Shared test claim that must never leak into training data.",
+                label="fake",
+                source_dataset="liar2",
+                example_id="lt1",
+                split="test",
+            ),
+        ],
+    }
+    pubhealth = {
+        "train": [
+            TextExample(
+                text='"Study says ""daily walking reduces cardiovascular mortality risk.',
+                label="reliable",
+                source_dataset="pubhealth",
+                example_id="p1",
+                split="train",
+            ),
+            TextExample(
+                text='"Boiling lemon peels ""cures every stage of cancer in two days.',
+                label="fake",
+                source_dataset="pubhealth",
+                example_id="p2",
+                split="train",
+            ),
+            TextExample(
+                text="Conflicting claim appears with opposite labels inside training.",
+                label="reliable",
+                source_dataset="pubhealth",
+                example_id="p_conf",
+                split="train",
+            ),
+        ],
+        "valid": [
+            TextExample(
+                text="Clinical trial tracks vaccine response across older adult patients.",
+                label="reliable",
+                source_dataset="pubhealth",
+                example_id="pv1",
+                split="valid",
+            ),
+            TextExample(
+                text="Drinking bleach completely cures viral infections according to post.",
+                label="fake",
+                source_dataset="pubhealth",
+                example_id="pv2",
+                split="valid",
+            ),
+        ],
+        "test": [
+            TextExample(
+                text="Public health report summarizes seasonal influenza immunization rates.",
+                label="reliable",
+                source_dataset="pubhealth",
+                example_id="pt1",
+                split="test",
+            ),
+        ],
+    }
+
+    out_dir = build_commercial_v5_dataset(
+        output_dir=tmp_path / "v5",
+        liar2_items=liar2,
+        pubhealth_items=pubhealth,
+        extra_blocked_keys=set(),
+        seed=42,
+    )
+    audit = json.loads((out_dir / "dataset_audit.json").read_text(encoding="utf-8"))
+    assert audit["split_sizes"]["train"] == 4
+    assert audit["split_sizes"]["valid"] == 4
+    assert audit["split_sizes"]["valid_full"] == 5
+    assert audit["split_sizes"]["test"] == 2
+    assert audit["leakage_and_cleaning"]["train_conflicts_removed"] == 2
+    assert audit["artifacts"]["train"]["reliable"]["has_double_quote_artifact"] == 0
+    assert audit["artifacts"]["train"]["fake"]["has_double_quote_artifact"] == 0
+    assert audit["artifacts"]["train"]["reliable"]["allcaps"] == 0
+
+    for cfg_name in (
+        "credibility_commercial_v5_electra_cpu.yaml",
+        "credibility_commercial_v5_deberta_gpu.yaml",
+    ):
+        cfg = load_training_config(
+            Path(__file__).resolve().parents[1] / "training" / "configs" / cfg_name
+        )
+        assert cfg.group_class_weighting is True
+        assert cfg.lr_scheduler == "cosine"
+        assert cfg.layer_lr_decay == 0.90
+        assert cfg.selection_metric == "source_balanced_auc"
+        assert cfg.dataset.source_field == "source"
+
+
+def test_group_weights_and_llrd_param_groups() -> None:
+    """Group weights balance every (source, label) cell and LLRD decays toward embeddings."""
+    import torch
+
+    from ai.nlp.datasets.schema import TextExample
+    from ai.nlp.training.train_classifier import (
+        _build_optimizer_param_groups,
+        _compute_group_weights,
+    )
+
+    examples = [
+        *[
+            TextExample(
+                text=f"fake liar {i}",
+                label="fake",
+                source_dataset="liar2",
+                example_id=f"lf{i}",
+                split="train",
+            )
+            for i in range(6)
+        ],
+        *[
+            TextExample(
+                text=f"rel liar {i}",
+                label="reliable",
+                source_dataset="liar2",
+                example_id=f"lr{i}",
+                split="train",
+            )
+            for i in range(2)
+        ],
+        *[
+            TextExample(
+                text=f"fake ph {i}",
+                label="fake",
+                source_dataset="pubhealth",
+                example_id=f"pf{i}",
+                split="train",
+            )
+            for i in range(2)
+        ],
+        *[
+            TextExample(
+                text=f"rel ph {i}",
+                label="reliable",
+                source_dataset="pubhealth",
+                example_id=f"pr{i}",
+                split="train",
+            )
+            for i in range(6)
+        ],
+    ]
+    weights = _compute_group_weights(examples, ["reliable", "fake"])
+    assert len(weights) == 4
+    assert weights[("liar2", "fake")] == weights[("pubhealth", "reliable")]
+    assert weights[("liar2", "reliable")] == weights[("pubhealth", "fake")]
+    cell_totals = {
+        cell: sum(
+            weights[(ex.source_dataset, ex.label)]
+            for ex in examples
+            if (ex.source_dataset, ex.label) == cell
+        )
+        for cell in weights
+    }
+    assert all(abs(total - 4.0) < 1e-6 for total in cell_totals.values())
+
+    len_examples = [
+        *[
+            TextExample(
+                text="short headline text here",
+                label="reliable",
+                source_dataset="pubhealth",
+                example_id=f"s{i}",
+                split="train",
+            )
+            for i in range(10)
+        ],
+        TextExample(
+            text=" ".join(["long"] * 22),
+            label="reliable",
+            source_dataset="pubhealth",
+            example_id="l0",
+            split="train",
+        ),
+        TextExample(
+            text=" ".join(["fake"] * 22),
+            label="fake",
+            source_dataset="pubhealth",
+            example_id="f0",
+            split="train",
+        ),
+    ]
+    len_weights = _compute_group_weights(
+        len_examples,
+        ["reliable", "fake"],
+        balance_length_buckets=True,
+        max_weight=3.5,
+    )
+    assert (
+        len_weights[("pubhealth", ">=20", "reliable")]
+        > len_weights[("pubhealth", "<12", "reliable")]
+    )
+    mean_len_w = sum(
+        len_weights[
+            (
+                ex.source_dataset,
+                "<12"
+                if len(ex.text.split()) < 12
+                else "12-19"
+                if len(ex.text.split()) <= 19
+                else ">=20",
+                ex.label,
+            )
+        ]
+        for ex in len_examples
+    ) / len(len_examples)
+    assert abs(mean_len_w - 1.0) < 1e-6
+
+    model = torch.nn.Module()
+    model.electra = torch.nn.Module()
+    model.electra.embeddings = torch.nn.Linear(4, 4)
+    model.electra.encoder = torch.nn.Module()
+    model.electra.encoder.layer = torch.nn.ModuleList(
+        [torch.nn.Linear(4, 4), torch.nn.Linear(4, 4)]
+    )
+    model.classifier = torch.nn.Linear(4, 2)
+    groups = _build_optimizer_param_groups(
+        model,
+        learning_rate=1e-4,
+        weight_decay=0.01,
+        layer_lr_decay=0.90,
+    )
+    bias_wds = {
+        g["weight_decay"] for g in groups if len(g["params"]) == 1 and g["params"][0].ndim == 1
+    }
+    assert bias_wds == {0.0}
+    lrs = sorted({round(g["lr"], 8) for g in groups})
+    assert lrs == sorted([round(1e-4 * (0.90**p), 8) for p in (0, 1, 2, 3)])

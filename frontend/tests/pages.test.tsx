@@ -293,7 +293,7 @@ describe("Application workflows and pages", () => {
       </AppProviders>,
     );
     const input = await screen.findByLabelText("Claim or article text");
-    fireEvent.click(screen.getByRole("button", { name: "Try an example" }));
+    fireEvent.click(screen.getByRole("button", { name: "Claim" }));
     expect(input).toHaveValue("Islamabad is the capital of Pakistan.");
     expect(input).toHaveFocus();
     expect(screen.getByText("Claim verification")).toBeVisible();
@@ -305,6 +305,86 @@ describe("Application workflows and pages", () => {
     expect(input).toHaveValue("");
     expect(context).toHaveValue("");
     expect(verify).not.toHaveBeenCalled();
+  });
+
+  it("expands the editor and previews the right checks for each example", async () => {
+    render(
+      <AppProviders>
+        <MemoryRouter initialEntries={["/analyze"]}>
+          <AppRoutes />
+        </MemoryRouter>
+      </AppProviders>,
+    );
+    const input = await screen.findByLabelText("Claim or article text");
+    fireEvent.click(screen.getByRole("button", { name: "Expand editor" }));
+    expect(
+      screen.getByRole("button", { name: "Shrink editor" }),
+    ).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(screen.getByRole("button", { name: "Question" }));
+    expect(input).toHaveFocus();
+    expect(screen.getByText("Reference search")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    fireEvent.click(screen.getByRole("button", { name: "Article" }));
+    expect(screen.getByText("Full text analysis")).toBeVisible();
+    expect(screen.getByText("Language signals")).toBeVisible();
+  });
+
+  it("moves a standalone link to the URL tab and protects existing drafts", async () => {
+    const submit = vi.spyOn(analysisService, "analyzeUrl");
+    render(
+      <AppProviders>
+        <MemoryRouter initialEntries={["/analyze"]}>
+          <AppRoutes />
+        </MemoryRouter>
+      </AppProviders>,
+    );
+    const input = await screen.findByLabelText("Claim or article text");
+    fireEvent.change(input, { target: { value: "www.example.com/news" } });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open in URL analysis" }),
+    );
+    const address = screen.getByLabelText("Article or webpage URL");
+    expect(address).toHaveValue("https://www.example.com/news");
+    expect(
+      screen.getByText("www.example.com", { selector: "strong" }),
+    ).toBeVisible();
+    fireEvent.click(screen.getByRole("tab", { name: "Text" }));
+    fireEvent.change(input, { target: { value: "https://example.org" } });
+    expect(
+      screen.queryByRole("button", { name: "Open in URL analysis" }),
+    ).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: "URL" }));
+    expect(address).toHaveValue("https://www.example.com/news");
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it("shows indeterminate progress while checking a claim and lets the user cancel", async () => {
+    const verify = vi.spyOn(analysisService, "verifyFact").mockImplementation(
+      (_payload, signal) =>
+        new Promise((_resolve, reject) => {
+          signal?.addEventListener("abort", () =>
+            reject(new DOMException("Aborted", "AbortError")),
+          );
+        }),
+    );
+    render(
+      <AppProviders>
+        <MemoryRouter initialEntries={["/analyze"]}>
+          <AppRoutes />
+        </MemoryRouter>
+      </AppProviders>,
+    );
+    const input = await screen.findByLabelText("Claim or article text");
+    fireEvent.click(screen.getByRole("button", { name: "Claim" }));
+    fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+    expect(
+      screen.getByRole("progressbar", { name: "Checking cited evidence" }),
+    ).not.toHaveAttribute("aria-valuenow");
+    expect(input).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(verify.mock.calls[0][1]?.aborted).toBe(true);
+    expect(input).toBeEnabled();
+    expect(screen.queryByRole("progressbar")).toBeNull();
   });
 
   it("validates minimum length and submits valid text on Text Analysis page", async () => {
@@ -414,6 +494,14 @@ describe("Application workflows and pages", () => {
       screen.getByAltText("Preview of screenshot.png"),
     ).toBeInTheDocument();
     expect(screen.getByText("screenshot.png")).toBeInTheDocument();
+    expect(screen.getByLabelText("Accompanying text (optional)")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Replace image" })).toBeVisible();
+    const replacement = new File(["another image"], "replacement.png", {
+      type: "image/png",
+    });
+    fireEvent.change(fileInput, { target: { files: [replacement] } });
+    expect(screen.getByAltText("Preview of replacement.png")).toBeVisible();
+    expect(screen.queryByAltText("Preview of screenshot.png")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: /Analyze image/i }));
 
@@ -426,6 +514,12 @@ describe("Application workflows and pages", () => {
       expect(screen.getByText("Vision classification")).toBeInTheDocument();
       expect(screen.getByText("OCR extracted text")).toBeInTheDocument();
     });
+    fireEvent.change(screen.getByLabelText("Accompanying text (optional)"), {
+      target: { value: "A different caption" },
+    });
+    expect(
+      screen.queryByRole("region", { name: "Verification results" }),
+    ).toBeNull();
   });
 
   it("validates video upload, displays file metadata, and renders results inline", async () => {
@@ -523,6 +617,7 @@ describe("Application workflows and pages", () => {
       screen.getAllByText("Geneva, Switzerland").length,
     ).toBeGreaterThanOrEqual(1);
     expect(document.querySelectorAll(".sentilliq-map-pin svg").length).toBe(1);
+    fireEvent.click(screen.getByRole("link", { name: "Modules" }));
     const focusButton = screen.getByRole("button", { name: /Focus pin/i });
     fireEvent.click(focusButton);
     expect(
@@ -735,7 +830,7 @@ describe("Application workflows and pages", () => {
     expect(screen.getByText("Submission type")).toBeInTheDocument();
     expect(screen.getByText("Processing status")).toBeInTheDocument();
     expect(screen.getByText("Analysis timestamp")).toBeInTheDocument();
-    expect(screen.getByText("Overall assessment")).toBeInTheDocument();
+    expect(screen.getByText("Model assessment")).toBeInTheDocument();
     expect(screen.getByText("Insufficient evidence")).toBeInTheDocument();
     expect(screen.getByText("Model confidence values")).toBeInTheDocument();
     expect(screen.getByText("NLP classification")).toBeInTheDocument();
@@ -886,25 +981,35 @@ describe("Application workflows and pages", () => {
 
     await waitFor(() => {
       expect(spy).toHaveBeenCalledTimes(1);
-      expect(screen.getByText("Fetched webpage article")).toBeInTheDocument();
+      expect(
+        screen.getByRole("link", { name: "Geneva transit update" }),
+      ).toHaveAttribute("href", urlResponse.results.url_extraction!.final_url);
     });
 
+    expect(screen.getByRole("heading", { name: "Unverified" })).toBeVisible();
     expect(
-      screen.getByText("Fact-check and news verification"),
-    ).toBeInTheDocument();
+      screen.getByText("Some external checks were unavailable."),
+    ).toBeVisible();
     expect(
       screen.getByText("Swiss Fact Check", { exact: false }),
     ).toBeInTheDocument();
     expect(screen.getByText("False")).toBeInTheDocument();
-    expect(
-      screen.getByText(/CLAIMBUSTER_API_KEY is not configured/i),
-    ).toBeInTheDocument();
+    expect(screen.queryByText(/CLAIMBUSTER_API_KEY/i)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText("Source coverage"));
+    expect(screen.getByText("ClaimBuster")).toBeVisible();
     const articleLink = screen.getByRole("link", {
       name: /Official Geneva rail bulletin confirms bridges open/i,
     });
     expect(articleLink).toHaveAttribute("href", "https://wire.example/geneva");
     expect(articleLink).toHaveAttribute("rel", "noopener noreferrer");
     expect(screen.getByText("Corroborating")).toBeInTheDocument();
+    fireEvent.change(input, {
+      target: { value: "https://example.org/another-article" },
+    });
+    expect(screen.queryByText("Geneva transit update")).toBeNull();
+    expect(
+      screen.getByText("example.org", { selector: "strong" }),
+    ).toBeVisible();
   });
 
   it("renders full RAG grounded synthesis, claims, BM25 passages, and Wikipedia without false missing-key warnings", async () => {
@@ -1038,15 +1143,19 @@ describe("Application workflows and pages", () => {
     );
 
     expect(
-      await screen.findByText("Evidence-grounded synthesis"),
-    ).toBeInTheDocument();
-    expect(screen.getByText("Contradicted / Refuted")).toBeInTheDocument();
-    expect(screen.getByText("Cached")).toBeInTheDocument();
-    expect(screen.getByText("Extracted claims (1)")).toBeInTheDocument();
-    expect(screen.getByText("Check-worthy 89.0%")).toBeInTheDocument();
+      await screen.findByRole("heading", { name: "Refuted by evidence" }),
+    ).toBeVisible();
+    expect(screen.getByText("Model risk")).toBeVisible();
+    expect(screen.getByText("74% · high")).toBeVisible();
+    expect(screen.getByText("Model confidence values")).not.toBeVisible();
+    fireEvent.click(screen.getByText("Model scores and report details"));
+    expect(screen.getByText("Model confidence values")).toBeVisible();
+    expect(screen.getByText("Saved source results")).not.toBeVisible();
+    expect(screen.getByText("Claim checked")).toBeVisible();
     expect(
-      screen.getByText("Ranked evidence passages (2)"),
-    ).toBeInTheDocument();
+      screen.queryByText(/Check-worthy|Legacy evidence score/),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText("Evidence (2)")).toBeVisible();
     expect(screen.getAllByText("[E1]").length).toBeGreaterThanOrEqual(1);
     const passageLinks = screen.getAllByRole("link", {
       name: /Geneva commuter rail bridge operates normally/i,
@@ -1058,7 +1167,7 @@ describe("Application workflows and pages", () => {
     );
     expect(
       screen.queryByText(/GOOGLE_FACT_CHECK_API_KEY/i),
-    ).toBeInTheDocument();
+    ).not.toBeInTheDocument();
     expect(
       screen.queryByText(/External verification source\(s\) unavailable/i),
     ).not.toBeInTheDocument();
@@ -1180,7 +1289,9 @@ describe("Application workflows and pages", () => {
       expect(verifySpy).toHaveBeenCalledTimes(1);
     });
 
-    expect(await screen.findByText("Corroborated")).toBeInTheDocument();
+    expect(
+      await screen.findByText("Supported by evidence"),
+    ).toBeInTheDocument();
     expect(screen.getAllByText("[E1]").length).toBeGreaterThanOrEqual(1);
     expect(
       screen.getByRole("button", { name: /Copy report/i }),
@@ -1277,6 +1388,7 @@ describe("Application workflows and pages", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: /Analyze text/i }));
 
+    fireEvent.click(await screen.findByText("Map of places mentioned (1)"));
     expect(
       await screen.findByRole("list", { name: "Map marker locations" }),
     ).toBeInTheDocument();
@@ -1404,12 +1516,15 @@ describe("Application workflows and pages", () => {
     expect(
       await screen.findByText("Detected event clusters (1)"),
     ).toBeInTheDocument();
+    fireEvent.click(screen.getByText("Detected event clusters (1)"));
     expect(
       screen.getByRole("region", { name: "Event cluster relationship graph" }),
     ).toBeInTheDocument();
     expect(screen.getAllByText("Event #1").length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText("Coherence 93.0%")).toBeInTheDocument();
-    expect(screen.getByText("BERT 95.0%")).toBeInTheDocument();
+    expect(screen.getByText("BERT 95.0%")).not.toBeVisible();
+    fireEvent.click(screen.getAllByText("Passage details")[0]);
+    expect(screen.getByText("BERT 95.0%")).toBeVisible();
     expect(screen.getByText("2023-05-05")).toBeInTheDocument();
   });
 
@@ -1506,7 +1621,12 @@ describe("Application workflows and pages", () => {
     fireEvent.click(screen.getByRole("button", { name: /Analyze text/i }));
 
     expect(await screen.findByText("Question report")).toBeInTheDocument();
-    expect(screen.getByText("Reference answer")).toBeInTheDocument();
+    expect(screen.getByText("Reference answer")).toBeVisible();
+    expect(
+      screen.getByText(/Jameel Ahmad is the Governor/, {
+        selector: ".verify-reason",
+      }),
+    ).toBeVisible();
     expect(verifySpy).toHaveBeenCalledTimes(1);
   });
 });

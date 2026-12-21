@@ -1,0 +1,76 @@
+{
+  "model_id": "electra-small-credibility-commercial-v5-1",
+  "version": "5.1.0",
+  "parent_checkpoint": "electra-small-credibility-commercial-v5",
+  "polish_lr": 1.5e-05,
+  "balance_length_buckets": true,
+  "max_weight": 3.5,
+  "group_weights": {
+    "liar2_apache2:12-19:fake": 0.4123,
+    "liar2_apache2:12-19:reliable": 0.929,
+    "liar2_apache2:<12:fake": 0.732,
+    "liar2_apache2:<12:reliable": 2.2323,
+    "liar2_apache2:>=20:fake": 0.5894,
+    "liar2_apache2:>=20:reliable": 1.1236,
+    "pubhealth_mit:12-19:fake": 1.9864,
+    "pubhealth_mit:12-19:reliable": 2.705,
+    "pubhealth_mit:<12:fake": 2.5441,
+    "pubhealth_mit:<12:reliable": 0.5071,
+    "pubhealth_mit:>=20:fake": 3.1336,
+    "pubhealth_mit:>=20:reliable": 3.6096
+  },
+  "started_at": "2026-12-19T15:09:51.659819+00:00",
+  "finished_at": "2026-12-19T15:22:01.478764+00:00",
+  "torch_version": "2.15.0+cpu",
+  "transformers_version": "5.24.1",
+  "train_label_distribution": {
+    "fake": 12331,
+    "reliable": 9072
+  },
+  "valid_report": {
+    "total": 1606,
+    "accuracy": 0.760897,
+    "macro_f1": 0.760646,
+    "weighted_f1": 0.760646,
+    "per_class": {
+      "reliable": {
+        "precision": 0.778961,
+        "recall": 0.728518,
+        "f1": 0.752896,
+        "support": 803
+      },
+      "fake": {
+        "precision": 0.745029,
+        "recall": 0.793275,
+        "f1": 0.768396,
+        "support": 803
+      }
+    },
+    "confusion_matrix": [
+      [
+        585,
+        218
+      ],
+      [
+        166,
+        637
+      ]
+    ],
+    "roc_auc": 0.842111,
+    "per_source": {
+      "liar2_apache2": {
+        "count": 904,
+        "accuracy": 0.727876,
+        "macro_f1": 0.727615,
+        "roc_auc": 0.807074
+      },
+      "pubhealth_mit": {
+        "count": 702,
+        "accuracy": 0.803419,
+        "macro_f1": 0.803189,
+        "roc_auc": 0.875934
+      }
+    },
+    "source_balanced_auc": 0.841504
+  }
+}

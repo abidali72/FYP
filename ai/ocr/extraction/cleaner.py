@@ -9,7 +9,9 @@ from shared.contracts.ocr import BoundingBox
 
 _CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _SPACE_RE = re.compile(r"[ \t\r\f\v]+")
-_ALPHA_TOKEN_RE = re.compile(r"[A-Za-z]+")
+_ALPHA_TOKEN_RE = re.compile(r"[^\W\d_]+")
+_URDU_MARKER_RE = re.compile(r"[ٹپچڈڑژکگںھہۂۃے]")
+_URDU_VARIANT_MAP = str.maketrans({"\u064a": "\u06cc", "\u0643": "\u06a9"})
 _UI_TOKEN_SPLIT_RE = re.compile(r"[A-Za-z0-9.:%]+")
 _COMPACT_COUNT_RE = re.compile(r"^\d+(?:[.,]\d+)?[kmbt]?$")
 
@@ -92,6 +94,16 @@ def normalize_ocr_text(text: str) -> str:
     normalized = normalized.replace("\u200b", "").replace("\ufeff", "")
     normalized = _SPACE_RE.sub(" ", normalized)
     return normalized.strip()
+
+
+def contains_urdu_specific_chars(text: str) -> bool:
+    """Return True when text contains Urdu-specific Perso-Arabic letters."""
+    return bool(_URDU_MARKER_RE.search(text))
+
+
+def normalize_urdu_script_variants(text: str) -> str:
+    """Fold Arabic yeh/kaf codepoints (U+064A/U+0643) to Urdu forms (U+06CC/U+06A9)."""
+    return text.translate(_URDU_VARIANT_MAP)
 
 
 def _normalize_ocr_confusables(word: str) -> str:
@@ -232,5 +244,5 @@ def strip_inline_ui_chrome(text: str) -> tuple[str, int]:
 
 
 def count_alphabetic_tokens(text: str) -> int:
-    """Count ASCII alphabetic word tokens to align with NLP short-text guardrails."""
+    """Count Unicode alphabetic word tokens to align with NLP short-text guardrails."""
     return len(_ALPHA_TOKEN_RE.findall(text))

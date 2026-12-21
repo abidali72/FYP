@@ -458,7 +458,10 @@ function buildMediaNewsGuidance(
   }
 
   const verification = results.verification;
-  const verdict = verification?.overall_verdict;
+  const verdict =
+    verification?.status === "unavailable"
+      ? undefined
+      : verification?.overall_verdict;
   const nlp = results.nlp;
   const nlpPredictive =
     nlp !== null &&
@@ -754,20 +757,13 @@ export function AnalysisReportView({
     }
   };
 
-  return (
-    <div className="space-y-6">
-      {(response.error || response.status === "failed") && (
-        <ErrorAlert
-          title={
-            response.status === "failed" ? "Analysis failed" : "Analysis error"
-          }
-          message={
-            response.error?.message ||
-            "The analysis failed before producing a valid verdict."
-          }
-        />
-      )}
-
+  const modelDetails = (
+    <details className="report-fold">
+      <summary>
+        {credibilityScore === null
+          ? "Report details"
+          : "Model scores and report details"}
+      </summary>
       {isPartial && (
         <div
           role="status"
@@ -799,15 +795,12 @@ export function AnalysisReportView({
       )}
 
       {/* Final assessment, report metadata, credibility & confidence */}
-      <Card
-        id={standalone ? "assessment" : undefined}
-        className={standalone ? "rp-assessment" : undefined}
-      >
+      <Card className={standalone ? "rp-assessment" : undefined}>
         <CardHeader>
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-medium text-ink-muted">
-                Overall assessment
+                Model assessment
               </span>
               <Badge variant="outline" className="capitalize">
                 {response.input_type}
@@ -818,7 +811,13 @@ export function AnalysisReportView({
               {response.cached && <Badge variant="info">Cached</Badge>}
             </div>
             <h3 className="font-display text-xl font-medium tracking-tight text-ink">
-              {resolveOverallAssessment(finalResult, response.status)}
+              {results.verification && credibilityScore === null
+                ? "No model score"
+                : results.verification?.overall_verdict === "refuted" &&
+                    finalResult?.assessment_label ===
+                      "higher_credibility_indicators"
+                  ? "Formal tone — refuted by evidence"
+                  : resolveOverallAssessment(finalResult, response.status)}
             </h3>
           </div>
           <RiskTierBadge tier={finalResult?.risk_tier ?? null} />
@@ -966,9 +965,6 @@ export function AnalysisReportView({
                       {mediaNewsGuidance.mediaBadgeLabel}
                     </Badge>
                   </div>
-                  <p className="mt-1.5 text-sm font-semibold text-ink">
-                    {mediaNewsGuidance.mediaHeadline}
-                  </p>
                   <p className="mt-1 leading-relaxed text-ink-secondary">
                     {mediaNewsGuidance.mediaDetail}
                   </p>
@@ -1125,21 +1121,13 @@ export function AnalysisReportView({
           )}
         </CardContent>
       </Card>
+    </details>
+  );
 
-      {(results.url_extraction || results.verification) && (
-        <div id={standalone ? "report-evidence" : undefined}>
-          <VerificationEvidenceSection
-            urlExtraction={results.url_extraction}
-            verification={results.verification}
-          />
-        </div>
-      )}
-
+  const modules = (
+    <div className="space-y-6">
       {/* NLP classification & Vision classification */}
-      <div
-        id={standalone ? "report-modules" : undefined}
-        className="grid gap-6 lg:grid-cols-2"
-      >
+      <div className="grid gap-6 lg:grid-cols-2">
         <Card>
           <CardHeader>
             <div>
@@ -1875,14 +1863,16 @@ export function AnalysisReportView({
           />
         </div>
       )}
+    </div>
+  );
 
-      <Card variant="subtle" id={standalone ? "report-notes" : undefined}>
-        <CardHeader>
-          <div>
-            <CardTitle>Notes and limitations</CardTitle>
-            <CardDescription>Scope and missing modules.</CardDescription>
-          </div>
-        </CardHeader>
+  const notes = (
+    <details
+      className="report-fold"
+      id={standalone ? "report-notes" : undefined}
+    >
+      <summary>Notes and limitations</summary>
+      <Card variant="subtle">
         <CardContent className="space-y-3 text-xs leading-relaxed text-ink-secondary">
           <p>{finalResult?.disclaimer ?? DEFAULT_AI_DISCLAIMER}</p>
 
@@ -1955,6 +1945,48 @@ export function AnalysisReportView({
           </p>
         </CardContent>
       </Card>
+    </details>
+  );
+
+  return (
+    <div
+      className="space-y-3"
+      id={standalone && response.status === "failed" ? "assessment" : undefined}
+    >
+      {(response.error || response.status === "failed") && (
+        <ErrorAlert
+          title={
+            response.status === "failed" ? "Analysis failed" : "Analysis error"
+          }
+          message={
+            response.error?.message ||
+            "The analysis failed before producing a valid verdict."
+          }
+        />
+      )}
+
+      {response.status !== "failed" && (
+        <VerificationEvidenceSection
+          verification={results.verification}
+          urlExtraction={results.url_extraction}
+          model={finalResult}
+          media={mediaNewsGuidance?.mediaHeadline}
+          partial={isPartial}
+          standalone={standalone}
+        />
+      )}
+
+      {modelDetails}
+      <details
+        className="report-fold"
+        id={standalone ? "report-modules" : undefined}
+      >
+        <summary>
+          Analysis modules{validGeoLocations.length > 0 ? " and map" : ""}
+        </summary>
+        {modules}
+      </details>
+      {notes}
     </div>
   );
 }

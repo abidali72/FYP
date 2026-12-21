@@ -37,6 +37,7 @@ def load_generic_file(
     label_field: str = "label",
     split_field: str | None = None,
     id_field: str | None = "id",
+    source_field: str | None = None,
     source_dataset: str = "generic",
     scheme: LabelScheme | None = None,
     label_map: Mapping[str, str | None] | None = None,
@@ -90,11 +91,14 @@ def load_generic_file(
             if id_field and row.get(id_field) is not None
             else f"{source_dataset}-{default_split}-{idx}"
         )
+        row_source = (
+            str(row.get(source_field) or source_dataset).strip() if source_field else source_dataset
+        )
         examples.append(
             TextExample(
                 text=norm_text,
                 label=mapped_label,
-                source_dataset=source_dataset,
+                source_dataset=row_source or source_dataset,
                 example_id=ex_id,
                 split=split_val,
                 metadata={"raw_label": raw_label},

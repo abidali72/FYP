@@ -14,7 +14,11 @@ from ai.nlp.inference.service import NLPService
 from ai.ocr.config import OCR_NON_VERIFICATION_NOTE, OCRConfig
 from ai.ocr.engines.base import RawTextBox
 from ai.ocr.inference.service import OCRService
-from ai.ocr.tests.conftest import FakeOCREngine, make_synthetic_image, make_synthetic_mp4
+from ai.ocr.tests.conftest import (
+    FakeOCREngine,
+    make_synthetic_image,
+    make_synthetic_mp4,
+)
 from shared.contracts.common import ModelMetadata
 from shared.contracts.enums import ErrorCode, InputType, ModelRuntime, ModuleStatus
 from shared.contracts.ocr import OCRResult
@@ -51,7 +55,9 @@ def test_ocr_service_image_screenshot_and_meme_extraction(tmp_path: Path) -> Non
     assert "does not verify factual accuracy" in OCR_NON_VERIFICATION_NOTE
 
 
-def test_ocr_service_handles_blank_low_quality_unavailable_and_crash(tmp_path: Path) -> None:
+def test_ocr_service_handles_blank_low_quality_unavailable_and_crash(
+    tmp_path: Path,
+) -> None:
     """No-text, blurry low-confidence, missing weights, and engine errors map cleanly."""
     blank_img = make_synthetic_image(tmp_path / "blank.jpg", fmt="JPEG")
     blank_svc = OCRService(OCRConfig(), engine=FakeOCREngine([[]]))
@@ -107,7 +113,9 @@ def test_ocr_service_handles_blank_low_quality_unavailable_and_crash(tmp_path: P
     assert crash_res.error.retryable is True
 
 
-def test_ocr_service_video_frames_shared_frames_and_language_override(tmp_path: Path) -> None:
+def test_ocr_service_video_frames_shared_frames_and_language_override(
+    tmp_path: Path,
+) -> None:
     """Video OCR extracts shared/streamed keyframes, deduplicates lines, and caches langs."""
     video_path = make_synthetic_mp4(tmp_path / "news.mp4", num_frames=12, fps=4.0)
     video_engine = FakeOCREngine(
@@ -236,3 +244,128 @@ def test_ocr_module_dag_isolation_and_lazy_ml_imports() -> None:
         "assert not bad, f'Unexpected heavy imports on module import: {bad}'"
     )
     subprocess.run([sys.executable, "-c", code], cwd=str(REPO_ROOT), env=env, check=True)
+
+
+def test_two_pass_merge_preserves_good_lines_applies_consensus_and_fixes_drop_holes() -> None:
+    """Pass 1/2 merge keeps strong lines, corroborates matching weak text, and guards noise."""
+    import numpy as np
+
+    from ai.ocr.preprocessing.enhance import ImageQualityMetrics, PreprocessedFrame
+
+    svc = OCRService(OCRConfig())
+    dummy = np.full((200, 600, 3), 245, dtype=np.uint8)
+    qual = ImageQualityMetrics(
+        width=600,
+        height=200,
+        sharpness_laplacian_var=100.0,
+        contrast_std=25.0,
+        mean_luminance=240.0,
+        is_blurry=False,
+        is_low_contrast=False,
+        is_dark_mode=False,
+        scale_x=1.0,
+        scale_y=1.0,
+    )
+    pf = PreprocessedFrame(
+        rgb_array=dummy,
+        original_width=600,
+        original_height=200,
+        scale_x=1.0,
+        scale_y=1.0,
+        quality=qual,
+        warnings=[],
+        processed_width=600,
+        processed_height=200,
+    )
+
+    # Line 1 strong in P1 / weak in P2; Line 2 matching weak in both (noisy-OR >= 0.65);
+    # Line 3 low weak in both (0.30 + 0.30 -> 0.51 < 0.65); Line 4 dissimilar noise stays weak.
+    p1 = [
+        RawTextBox("Heavy rainfall recorded in Lahore", 0.78, 20.0, 20.0, 420.0, 48.0),
+        RawTextBox("Drainage crews deployed across streets", 0.52, 20.0, 70.0, 440.0, 98.0),
+        RawTextBox("Too weak duplicated phrase here", 0.30, 20.0, 115.0, 380.0, 140.0),
+        RawTextBox("Random foliage garbled token", 0.45, 20.0, 155.0, 360.0, 180.0),
+    ]
+    p2 = [
+        RawTextBox("Heavy rainfall recorded in Lahore", 0.42, 20.0, 20.0, 420.0, 48.0),
+        RawTextBox("Drainage crews deployed acros streets", 0.54, 20.0, 70.0, 440.0, 98.0),
+        RawTextBox("Too weak duplicated phrase here", 0.30, 20.0, 115.0, 380.0, 140.0),
+        RawTextBox("Completely unrelated text output", 0.45, 20.0, 155.0, 360.0, 180.0),
+    ]
+    merged = svc._merge_pass_detections(p1, pf, p2, pf, input_type=InputType.IMAGE)
+    by_text = {b.text: b.confidence for b in merged}
+    assert by_text["Heavy rainfall recorded in Lahore"] == pytest.approx(0.78)
+    assert by_text["Drainage crews deployed acros streets"] >= 0.65
+    assert by_text["Too weak duplicated phrase here"] < 0.65
+    assert by_text["Random foliage garbled token"] < 0.65
+
+    # Hole-prevention: full reliable Pass 2 line replaces Pass 1 word split that dropped 'False'.
+    split_p1 = [
+        RawTextBox("Warning:", 0.99, 20.0, 20.0, 110.0, 48.0),
+        RawTextBox("False", 0.39, 115.0, 20.0, 180.0, 48.0),
+        RawTextBox("rumors of bank freeze", 0.98, 185.0, 20.0, 440.0, 48.0),
+    ]
+    full_p2 = [
+        RawTextBox("Warning: False rumors of bank freeze", 0.89, 20.0, 20.0, 440.0, 48.0),
+    ]
+    healed = svc._merge_pass_detections(split_p1, pf, full_p2, pf, input_type=InputType.IMAGE)
+    assert len(healed) == 1
+    assert healed[0].text == "Warning: False rumors of bank freeze"
+    assert healed[0].confidence == pytest.approx(0.89)
+
+    # Urdu fallback preference checks: prefers Urdu script success, ignores empty noise.
+    assert svc._should_prefer_urdu_result(
+        OCRResult(status=ModuleStatus.MISSING_RESULTS, cleaned_text="", frames_sampled=1),
+        OCRResult(
+            status=ModuleStatus.SUCCESS,
+            cleaned_text="لاہور میں آج شدید بارش ہے",
+            confidence=0.88,
+            frames_sampled=1,
+        ),
+    )
+    assert not svc._should_prefer_urdu_result(
+        OCRResult(
+            status=ModuleStatus.SUCCESS,
+            cleaned_text="Valid English news text",
+            confidence=0.90,
+            frames_sampled=1,
+        ),
+        OCRResult(
+            status=ModuleStatus.LOW_CONFIDENCE,
+            cleaned_text="",
+            raw_text="noise",
+            confidence=0.25,
+            frames_sampled=1,
+        ),
+    )
+
+    # Zero detected CRAFT boxes skip Urdu fallback even on high-variance noise images.
+    from types import SimpleNamespace
+
+    from shared.interfaces.vision_service import SampledFrame
+
+    noisy_frame = SampledFrame(
+        frame_index=0,
+        timestamp_seconds=0.0,
+        rgb_array=np.random.default_rng(1).integers(0, 256, size=(60, 120, 3), dtype=np.uint8),
+        width=120,
+        height=60,
+    )
+    assert not svc._can_try_urdu_fallback(
+        SimpleNamespace(storage_dir=REPO_ROOT / "model_artifacts" / "ocr" / "easyocr"),
+        [noisy_frame],
+        ("en",),
+        None,
+        has_primary_boxes=False,
+    )
+
+    # RTL multi-box Phase 1 consensus joins Pass 1 Urdu boxes right-to-left.
+    urdu_p1 = [
+        RawTextBox("شدید بارش", 0.45, 20.0, 20.0, 200.0, 60.0),
+        RawTextBox("لاہور میں", 0.48, 220.0, 20.0, 420.0, 60.0),
+    ]
+    urdu_p2 = [RawTextBox("لاہور میں شدید بارش", 0.46, 20.0, 20.0, 420.0, 60.0)]
+    urdu_merged = svc._merge_pass_detections(urdu_p1, pf, urdu_p2, pf, input_type=InputType.IMAGE)
+    assert len(urdu_merged) == 1
+    assert urdu_merged[0].text == "لاہور میں شدید بارش"
+    assert urdu_merged[0].confidence >= 0.65

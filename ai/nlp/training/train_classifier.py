@@ -2,7 +2,9 @@
 
 import argparse
 import json
+import math
 import random
+import re
 from collections import Counter
 from contextlib import nullcontext
 from datetime import UTC, datetime
@@ -50,6 +52,88 @@ def _freeze_bottom_layers(model: Any, num_layers: int) -> int:
     return frozen
 
 
+_LAYER_IDX_RE = re.compile(r"\.(?:encoder\.layer|transformer\.layer)\.(\d+)\.")
+_NO_DECAY_TERMS: tuple[str, ...] = ("bias", "LayerNorm.weight", "LayerNorm.bias", "layer_norm")
+_WORD_TOKEN_RE = re.compile(r"[^\W\d_]+")
+
+
+def _length_group_bucket(text: str) -> str:
+    n_words = len(_WORD_TOKEN_RE.findall(text))
+    if n_words < 12:
+        return "<12"
+    if n_words <= 19:
+        return "12-19"
+    return ">=20"
+
+
+def _build_optimizer_param_groups(
+    model: Any,
+    *,
+    learning_rate: float,
+    weight_decay: float,
+    layer_lr_decay: float,
+) -> list[dict[str, Any]]:
+    """Build AdamW parameter groups excluding bias/LayerNorm decay, with optional LLRD."""
+    max_layer_idx = -1
+    if layer_lr_decay < 1.0:
+        for name, param in model.named_parameters():
+            if not param.requires_grad:
+                continue
+            match = _LAYER_IDX_RE.search(name)
+            if match:
+                max_layer_idx = max(max_layer_idx, int(match.group(1)))
+
+    grouped: dict[tuple[float, float], list[Any]] = {}
+    for name, param in model.named_parameters():
+        if not param.requires_grad:
+            continue
+        wd = 0.0 if any(term in name for term in _NO_DECAY_TERMS) else weight_decay
+        if layer_lr_decay >= 1.0 or max_layer_idx < 0:
+            lr = learning_rate
+        elif "embeddings." in name:
+            lr = learning_rate * (layer_lr_decay ** (max_layer_idx + 2))
+        else:
+            match = _LAYER_IDX_RE.search(name)
+            if match:
+                layer_idx = int(match.group(1))
+                lr = learning_rate * (layer_lr_decay ** (max_layer_idx - layer_idx + 1))
+            else:
+                lr = learning_rate
+        grouped.setdefault((lr, wd), []).append(param)
+
+    return [
+        {"params": params, "lr": lr, "weight_decay": wd} for (lr, wd), params in grouped.items()
+    ]
+
+
+def _compute_group_weights(
+    examples: list[Any],
+    labels: list[str],
+    *,
+    balance_length_buckets: bool = False,
+    max_weight: float = 3.5,
+) -> dict[tuple[str, ...], float]:
+    """Compute equalized loss multipliers per (source, [length_bucket,] label) cell."""
+    del labels
+    keys = [
+        (ex.source_dataset, _length_group_bucket(ex.text), ex.label)
+        if balance_length_buckets
+        else (ex.source_dataset, ex.label)
+        for ex in examples
+    ]
+    counts = Counter(keys)
+    if not counts:
+        return {}
+    num_cells = float(len(counts))
+    total = float(len(examples))
+    raw = {cell: total / (num_cells * float(cnt)) for cell, cnt in counts.items() if cnt > 0}
+    if not balance_length_buckets:
+        return raw
+    capped = {cell: min(max_weight, w) for cell, w in raw.items()}
+    mean_w = sum(capped[k] for k in keys) / total
+    return {cell: w / mean_w for cell, w in capped.items()}
+
+
 def _evaluate_split(
     model: Any,
     tokenizer: Any,
@@ -61,15 +145,22 @@ def _evaluate_split(
     batch_size: int,
     device: str,
     torch_mod: Any,
+    label_polarity: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    from ai.nlp.evaluation.metrics import classification_report
+    from ai.nlp.evaluation.metrics import binary_roc_auc, classification_report
 
     if not examples:
-        return {"total": 0, "accuracy": 0.0, "macro_f1": 0.0}
+        return {"total": 0, "accuracy": 0.0, "macro_f1": 0.0, "roc_auc": None}
 
     model.eval()
     y_true = [label2id[ex.label] for ex in examples]
     y_pred: list[int] = []
+    fake_probs: list[float] = []
+    fake_indices = (
+        [idx for idx, lbl in enumerate(labels) if label_polarity.get(lbl) == "fake"]
+        if label_polarity is not None
+        else []
+    )
     with torch_mod.inference_mode():
         for start in range(0, len(examples), batch_size):
             batch_texts = [ex.text for ex in examples[start : start + batch_size]]
@@ -77,10 +168,44 @@ def _evaluate_split(
             moved = {
                 key: val.to(device) if hasattr(val, "to") else val for key, val in encoded.items()
             }
-            logits = model(**moved).logits
+            logits = model(**moved).logits.float()
+            probs = torch_mod.softmax(logits, dim=-1).detach().cpu()
             preds = logits.argmax(dim=-1).detach().cpu().tolist()
             y_pred.extend(int(p) for p in preds)
-    return classification_report(y_true, y_pred, labels)
+            if fake_indices:
+                fake_col = probs[:, fake_indices].sum(dim=-1).tolist()
+                fake_probs.extend(float(p) for p in fake_col)
+
+    report = classification_report(y_true, y_pred, labels)
+    if fake_indices and label_polarity is not None:
+        y_true_pol = [1 if label_polarity.get(ex.label) == "fake" else 0 for ex in examples]
+        report["roc_auc"] = binary_roc_auc(y_true_pol, fake_probs)
+        sources = sorted({ex.source_dataset for ex in examples})
+        if len(sources) > 1:
+            per_source: dict[str, dict[str, Any]] = {}
+            aucs: list[float] = []
+            for src in sources:
+                idxs = [i for i, ex in enumerate(examples) if ex.source_dataset == src]
+                sub_true = [y_true[i] for i in idxs]
+                sub_pred = [y_pred[i] for i in idxs]
+                sub_pol = [y_true_pol[i] for i in idxs]
+                sub_prob = [fake_probs[i] for i in idxs]
+                sub_rep = classification_report(sub_true, sub_pred, labels)
+                sub_auc = binary_roc_auc(sub_pol, sub_prob) if len(set(sub_pol)) == 2 else None
+                if sub_auc is not None:
+                    aucs.append(sub_auc)
+                per_source[src] = {
+                    "count": len(idxs),
+                    "accuracy": sub_rep.get("accuracy", 0.0),
+                    "macro_f1": sub_rep.get("macro_f1", 0.0),
+                    "roc_auc": sub_auc,
+                }
+            report["per_source"] = per_source
+            if aucs:
+                report["source_balanced_auc"] = round(sum(aucs) / float(len(aucs)), 6)
+    else:
+        report["roc_auc"] = None
+    return report
 
 
 def train_from_config(
@@ -124,8 +249,15 @@ def train_from_config(
     model.to(device)
 
     label_counts = Counter(ex.label for ex in train_examples)
+    group_weight_map: dict[tuple[str, ...], float] | None = None
     class_weights_tensor = None
-    if config.class_weighting:
+    if config.group_class_weighting:
+        group_weight_map = _compute_group_weights(
+            train_examples,
+            labels,
+            balance_length_buckets=config.balance_length_buckets,
+        )
+    elif config.class_weighting:
         total_train = float(len(train_examples))
         num_classes = float(len(labels))
         weights = [
@@ -142,13 +274,16 @@ def train_from_config(
     criterion = torch.nn.CrossEntropyLoss(
         weight=class_weights_tensor,
         label_smoothing=config.label_smoothing,
+        reduction="none" if group_weight_map is not None else "mean",
     )
     trainable_params = [param for param in model.parameters() if param.requires_grad]
-    optimizer = torch.optim.AdamW(
-        trainable_params,
-        lr=config.learning_rate,
+    param_groups = _build_optimizer_param_groups(
+        model,
+        learning_rate=config.learning_rate,
         weight_decay=config.weight_decay,
+        layer_lr_decay=config.layer_lr_decay,
     )
+    optimizer = torch.optim.AdamW(param_groups)
 
     num_epochs = epochs if epochs is not None else config.epochs
     grad_accum = max(1, int(config.gradient_accumulation_steps))
@@ -161,7 +296,9 @@ def train_from_config(
         if warmup_steps > 0 and step < warmup_steps:
             return float(step + 1) / float(max(1, warmup_steps))
         remaining = max(1, total_steps - warmup_steps)
-        progress = float(step - warmup_steps) / float(remaining)
+        progress = min(1.0, max(0.0, float(step - warmup_steps) / float(remaining)))
+        if config.lr_scheduler == "cosine":
+            return 0.5 * (1.0 + math.cos(math.pi * progress))
         return max(0.0, 1.0 - progress)
 
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
@@ -189,6 +326,7 @@ def train_from_config(
     target_dir.mkdir(parents=True, exist_ok=True)
 
     rng = random.Random(config.seed)
+    best_score = -1.0
     best_macro_f1 = -1.0
     epochs_without_improvement = 0
     epoch_history: list[dict[str, Any]] = []
@@ -223,10 +361,31 @@ def train_from_config(
                 key: val.to(device) if hasattr(val, "to") else val for key, val in encoded.items()
             }
 
+            batch_sample_weights = (
+                torch.tensor(
+                    [
+                        group_weight_map.get(
+                            (ex.source_dataset, _length_group_bucket(ex.text), ex.label)
+                            if config.balance_length_buckets
+                            else (ex.source_dataset, ex.label),
+                            1.0,
+                        )
+                        for ex in batch
+                    ],
+                    dtype=torch.float32,
+                    device=device,
+                )
+                if group_weight_map is not None
+                else None
+            )
             amp_ctx = torch.amp.autocast("cuda", dtype=amp_dtype) if amp_enabled else nullcontext()
             with amp_ctx:
                 logits = model(**moved).logits
-                raw_loss = criterion(logits, batch_targets)
+                if batch_sample_weights is not None:
+                    per_item = criterion(logits, batch_targets)
+                    raw_loss = (per_item * batch_sample_weights).mean()
+                else:
+                    raw_loss = criterion(logits, batch_targets)
                 scaled_loss = raw_loss / float(grad_accum)
 
             if not torch.isfinite(raw_loss).item():
@@ -277,24 +436,41 @@ def train_from_config(
             batch_size=config.eval_batch_size,
             device=device,
             torch_mod=torch,
+            label_polarity=config.label_polarity,
         )
         val_macro_f1 = float(val_report.get("macro_f1", 0.0))
-        epoch_history.append(
-            {
-                "epoch": epoch_idx,
-                "train_loss": avg_train_loss,
-                "valid_accuracy": val_report.get("accuracy", 0.0),
-                "valid_macro_f1": val_macro_f1,
-            }
-        )
+        val_roc_auc = val_report.get("roc_auc")
+        val_source_auc = val_report.get("source_balanced_auc")
+        if config.selection_metric == "source_balanced_auc" and val_source_auc is not None:
+            selection_score = float(val_source_auc)
+        elif config.selection_metric == "roc_auc" and val_roc_auc is not None:
+            selection_score = float(val_roc_auc)
+        else:
+            selection_score = val_macro_f1
+        epoch_entry: dict[str, Any] = {
+            "epoch": epoch_idx,
+            "train_loss": avg_train_loss,
+            "valid_accuracy": val_report.get("accuracy", 0.0),
+            "valid_macro_f1": val_macro_f1,
+            "valid_roc_auc": val_roc_auc,
+            "valid_source_balanced_auc": val_source_auc,
+            "selection_metric": config.selection_metric,
+            "selection_score": selection_score,
+        }
+        if "per_source" in val_report:
+            epoch_entry["valid_per_source"] = val_report["per_source"]
+        epoch_history.append(epoch_entry)
+        auc_part = f" valid_auc={val_roc_auc:.4f}" if val_roc_auc is not None else ""
+        src_part = f" src_auc={val_source_auc:.4f}" if val_source_auc is not None else ""
         print(
             f"Epoch {epoch_idx}/{num_epochs}: train_loss={avg_train_loss:.4f} "
             f"valid_acc={val_report.get('accuracy', 0.0):.4f} "
-            f"valid_macro_f1={val_macro_f1:.4f}",
+            f"valid_macro_f1={val_macro_f1:.4f}{auc_part}{src_part}",
             flush=True,
         )
 
-        if not valid_examples or val_macro_f1 > best_macro_f1:
+        if not valid_examples or selection_score > best_score:
+            best_score = selection_score
             best_macro_f1 = val_macro_f1
             epochs_without_improvement = 0
             model.float().save_pretrained(str(target_dir))
@@ -336,6 +512,16 @@ def train_from_config(
         "amp_enabled": amp_enabled,
         "gradient_accumulation_steps": grad_accum,
         "label_smoothing": config.label_smoothing,
+        "group_class_weighting": config.group_class_weighting,
+        "balance_length_buckets": config.balance_length_buckets,
+        "group_weights": (
+            {":".join(cell): round(w, 4) for cell, w in sorted(group_weight_map.items())}
+            if group_weight_map is not None
+            else None
+        ),
+        "lr_scheduler": config.lr_scheduler,
+        "layer_lr_decay": config.layer_lr_decay,
+        "selection_metric": config.selection_metric,
         "frozen_parameter_tensors": frozen_tensors,
         "seed": config.seed,
         "started_at": started_at.isoformat(),
@@ -350,6 +536,7 @@ def train_from_config(
         "train_label_distribution": dict(label_counts),
         "leakage_counts": splits.leakage_counts,
         "epochs": epoch_history,
+        "best_selection_score": best_score,
         "best_valid_macro_f1": best_macro_f1,
     }
     (target_dir / "training_log.json").write_text(
